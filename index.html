@@ -2511,14 +2511,7 @@ async function loadPrevSession(o, d, requestId) {
   const dtDay2   = String(dt.getDate()).padStart(2, '0');
   const todayStr = `${dtYear2}-${dtMonth2}-${dtDay2}`;
 
-  const { data, error } = await sb
-    .from('workout_sets')
-    .select('workout_date,exercise_name,set_number,weight_kg,reps')
-    .in('exercise_name', names)
-    .lt('workout_date', todayStr)
-    .order('workout_date', { ascending: false })
-    .order('set_number',   { ascending: true  })
-    .limit(300);
+  const { data, error } = await fetchRecentSetsPerExercise(names, todayStr);
 
   if (requestId !== treeniRequestId) return;
   if (error) { console.error('loadPrevSession failed:', error.message); return; }
@@ -2526,6 +2519,26 @@ async function loadPrevSession(o, d, requestId) {
 
   // The most recent NORMAL session per exercise (deload weeks skipped)
   prevCache = latestNormalSessionByExercise(data, isDeloadDate);
+}
+
+// The newest sets of each exercise before beforeIso: one query per exercise, in parallel. A single
+// shared query with .limit(300) could fill up with frequently done exercises and miss the last
+// session of a rarely done one. 60 rows per exercise always reach past a deload week (at most
+// ~10 sets of one exercise per week) to the last normal session. Rows come back newest first per
+// exercise, as latestNormalSessionByExercise expects. Resolves to { data, error } like a query.
+const PREV_ROWS_PER_EXERCISE = 60;
+async function fetchRecentSetsPerExercise(names, beforeIso) {
+  const results = await Promise.all([...new Set(names)].map(name => sb
+    .from('workout_sets')
+    .select('workout_date,exercise_name,set_number,weight_kg,reps')
+    .eq('exercise_name', name)
+    .lt('workout_date', beforeIso)
+    .order('workout_date', { ascending: false })
+    .order('set_number',   { ascending: true  })
+    .limit(PREV_ROWS_PER_EXERCISE)));
+  const failed = results.find(r => r.error);
+  if (failed) return { data: null, error: failed.error };
+  return { data: results.flatMap(r => r.data || []), error: null };
 }
 
 async function loadStuckWeightCache(o, d, requestId) {
