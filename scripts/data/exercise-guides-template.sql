@@ -7,27 +7,24 @@
 --   paragraphs. Use null (or leave the column out of the update) for a section you don't need —
 --   empty sections are hidden in the app.
 -- • elbow_note ("Kyynärpäävinkki") only where relevant (pulling and curling movements).
--- • video_search is an English search phrase; the app turns it into a YouTube search link.
 -- • Inside the texts, write an apostrophe as two: '' (e.g. 'don''t').
 -- • Running it again for the same name UPDATES that guide (updated_at refreshes automatically).
 
 -- ── 1. Insert or update one or more guides ──────────────────────────────────────
-insert into exercise_guides (exercise_name, setup, execution, mistakes, elbow_note, video_search) values
+insert into exercise_guides (exercise_name, setup, execution, mistakes, elbow_note) values
 (
   'EXACT EXERCISE NAME',
   E'- Setup point 1\n- Setup point 2',
   E'- Execution point 1\n- Execution point 2',
   E'- Mistake 1\n- Mistake 2',
-  null,                                   -- or E'- Elbow tip'
-  'english search phrase for youtube'
+  null                                    -- or E'- Elbow tip'
 )
--- , ( 'ANOTHER EXACT NAME', E'…', E'…', E'…', null, '…' )
+-- , ( 'ANOTHER EXACT NAME', E'…', E'…', E'…', null )
 on conflict (exercise_name) do update set
-  setup        = excluded.setup,
-  execution    = excluded.execution,
-  mistakes     = excluded.mistakes,
-  elbow_note   = excluded.elbow_note,
-  video_search = excluded.video_search;
+  setup      = excluded.setup,
+  execution  = excluded.execution,
+  mistakes   = excluded.mistakes,
+  elbow_note = excluded.elbow_note;
 
 -- ── 2. Check: guides whose name matches no program exercise and no logged history ──
 --    (a typo here means the (i) button never appears). Should return no rows.

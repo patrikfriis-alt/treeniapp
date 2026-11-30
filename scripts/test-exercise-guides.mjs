@@ -41,12 +41,11 @@ const pec = {
   execution: 'Tuo kahvat yhteen hallitusti.\n- Pidä tauko\n- Laske hitaasti',
   mistakes: '- Liian iso paino <script>alert(1)</script>',
   elbow_note: null,
-  video_search: 'pec deck machine fly form & tips',
   updated_at: '2026-12-01T10:00:00+00:00',
 };
 const alatalja = { exercise_name: 'Alatalja vivullinen', setup: '- Rinta tukea vasten', execution: null, mistakes: '',
-  elbow_note: '- Kyynärpäät lähellä kylkiä', video_search: null, updated_at: '2026-12-01T11:00:00+00:00' };
-const empty = { exercise_name: 'Tyhjä', setup: '  ', execution: null, mistakes: '', elbow_note: null, video_search: ' ', updated_at: '2026-12-01T09:00:00+00:00' };
+  elbow_note: '- Kyynärpäät lähellä kylkiä', updated_at: '2026-12-01T11:00:00+00:00' };
+const empty = { exercise_name: 'Tyhjä', setup: '  ', execution: null, mistakes: '', elbow_note: null, updated_at: '2026-12-01T09:00:00+00:00' };
 
 // ── Text → HTML: bullets, paragraphs, escaping, blank lines ──
 let { api } = makeCtx();
@@ -59,15 +58,18 @@ assert.ok(!api.guideTextHtml(pec.mistakes).includes('<script>'));
 assert.ok(api.guideTextHtml(pec.mistakes).includes('&lt;script&gt;'));
 assert.equal(api.guideTextHtml('a\r\n- b'), '<p>a</p><ul><li>b</li></ul>');       // CRLF from the editor
 
-// ── Sheet: only non-empty sections, Kyynärpäävinkki heading, encoded YouTube link ──
+// ── Sheet: only non-empty sections, Kyynärpäävinkki heading, no links ──
 let sheet = api.guideSheetHtml(pec.exercise_name, pec);
 assert.ok(sheet.includes('Asento ja säädöt') && sheet.includes('Suoritus') && sheet.includes('Yleiset virheet'));
 assert.ok(!sheet.includes('Kyynärpäävinkki'));                                       // elbow_note null → hidden
-assert.ok(sheet.includes('https://www.youtube.com/results?search_query=pec%20deck%20machine%20fly%20form%20%26%20tips'));
-assert.ok(sheet.includes('rel="noopener noreferrer"'));
+assert.ok(!sheet.includes('<a ') && !/youtube|video/i.test(sheet));                   // no video link
+// A stray video_search value in old data is ignored
+assert.equal(api.guideSheetHtml(pec.exercise_name, { ...pec, video_search: 'x' }), sheet);
 sheet = api.guideSheetHtml(alatalja.exercise_name, alatalja);
 assert.ok(sheet.includes('Kyynärpäävinkki') && sheet.includes('Asento ja säädöt'));
-assert.ok(!sheet.includes('Suoritus') && !sheet.includes('Yleiset virheet') && !sheet.includes('youtube'));
+assert.ok(!sheet.includes('Suoritus') && !sheet.includes('Yleiset virheet'));
+// Only a video phrase, no text sections → no guide, no button
+assert.equal(api.guideHasContent({ exercise_name: 'X', video_search: 'x' }), false);
 
 // ── Which exercises get a button: exact name only, empty guides ignored ──
 api.setExerciseGuides([pec, alatalja, empty]);

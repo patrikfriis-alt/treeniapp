@@ -680,9 +680,7 @@ input[type=datetime-local]::-webkit-calendar-picker-indicator { filter: invert(.
 .guide-section-h { margin:18px 0 6px; font-size:var(--fs-xs); font-weight:700; letter-spacing:.08em; text-transform:uppercase; color:var(--text3); }
 .guide-section p { margin:0 0 6px; font-size:var(--fs-base); line-height:1.5; color:var(--text2); }
 .guide-section ul { margin:0 0 6px; padding-left:20px; }
-.guide-section li { margin:0 0 4px; font-size:var(--fs-base); line-height:1.5; color:var(--text2); }
-.guide-video-link { display:inline-block; margin-top:20px; color:var(--accent); font-weight:600; text-decoration:none; }
-.ex-block-sub   { font-size:var(--fs-sm); color:rgba(255,255,255,0.5); margin-top:2px; }
+.guide-section li { margin:0 0 4px; font-size:var(--fs-base); line-height:1.5; color:var(--text2); }.ex-block-sub   { font-size:var(--fs-sm); color:rgba(255,255,255,0.5); margin-top:2px; }
 .catchup-heading { margin: 22px 2px 10px; font-size: var(--fs-xs); font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--amber, var(--accent)); }
 .off-program-heading { color: var(--text3); }
 .ex-block.off-program { opacity: .75; }
@@ -4023,7 +4021,7 @@ function guidesSignature(rows) {
 }
 
 function guideHasContent(g) {
-  return !!g && (GUIDE_SECTIONS.some(([k]) => g[k] && String(g[k]).trim()) || !!(g.video_search && String(g.video_search).trim()));
+  return !!g && GUIDE_SECTIONS.some(([k]) => g[k] && String(g[k]).trim());
 }
 
 // Plain text → HTML: lines starting with "- " become a bullet list, other lines paragraphs.
@@ -4042,17 +4040,13 @@ function guideTextHtml(text) {
   return html;
 }
 
-// The sheet body for one guide: only non-empty sections, plus a YouTube search link.
+// The sheet body for one guide: only the non-empty sections.
 function guideSheetHtml(name, g) {
   let html = `<div class="guide-title">${escapeHtml(name)}</div>`;
   GUIDE_SECTIONS.forEach(([key, heading]) => {
     const body = guideTextHtml(g && g[key]);
     if (body) html += `<div class="guide-section"><div class="guide-section-h">${heading}</div>${body}</div>`;
   });
-  const q = g && g.video_search && String(g.video_search).trim();
-  if (q) {
-    html += `<a class="guide-video-link" href="https://www.youtube.com/results?search_query=${encodeURIComponent(q)}" target="_blank" rel="noopener noreferrer">Etsi video YouTubesta ↗</a>`;
-  }
   return html;
 }
 
@@ -4073,7 +4067,7 @@ function loadCachedExerciseGuides() {
 // Background refresh. On any error the current (cached) guides stay as they are.
 async function refreshExerciseGuides() {
   const { data, error } = await sb.from('exercise_guides')
-    .select('exercise_name,setup,execution,mistakes,elbow_note,video_search,updated_at');
+    .select('exercise_name,setup,execution,mistakes,elbow_note,updated_at');
   if (error) { console.warn('exercise_guides not available (migration 20261201 not run?):', error.message); return; }
   const rows = data || [];
   if (guidesSignature(rows) === exerciseGuidesSignature) return;

@@ -10,7 +10,6 @@ create table if not exists exercise_guides (
   execution     text,                       -- Suoritus
   mistakes      text,                       -- Yleiset virheet
   elbow_note    text,                       -- Kyynärpäävinkki (pulling/curling movements only)
-  video_search  text,                       -- English search phrase → YouTube search link
   updated_at    timestamptz not null default now()
 );
 
