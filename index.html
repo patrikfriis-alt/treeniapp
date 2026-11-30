@@ -1719,7 +1719,7 @@ body.sidebar-open #app-scroll { overflow: hidden; }
 <div id="sidebar-overlay" onclick="closeSidebar()"></div>
 <div id="sidebar">
   <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:20px;">
-    <div class="version-chip" style="margin:0">v1.45.5</div>
+    <div class="version-chip" style="margin:0">v1.46.0</div>
     <button onclick="closeSidebar()" style="background:none;border:none;color:var(--text2);font-size:var(--fs-xl);cursor:pointer;line-height:1;">✕</button>
   </div>
   <div style="font-size:var(--fs-xs);font-weight:600;color:var(--text3);text-transform:uppercase;letter-spacing:.08em;margin-bottom:12px;">Navigointi</div>
@@ -2007,6 +2007,78 @@ function rolledMesocycleStart(startMondayIso, weekMondayIso) {
   return rolled.toISOString().slice(0, 10);
 }
 
+/* ─── Deload weeks ──────────────────────────────────────────────── */
+// Monday (ISO date) of the week that contains isoDate. UTC calendar maths, like weeksBetweenMondays.
+function mondayOfIso(isoDate) {
+  const [y, m, d] = isoDate.split('-').map(Number);
+  const t = new Date(Date.UTC(y, m - 1, d));
+  t.setUTCDate(t.getUTCDate() - (t.getUTCDay() + 6) % 7);
+  return t.toISOString().slice(0, 10);
+}
+
+// Is isoDate inside a deload week? A week counts as deload if its Monday is stored in the
+// deload_weeks table (permanent history), is app_settings.deload_week_monday (marked by hand or by
+// the mesocycle), or is week 6 of the current mesocycle. Pure: takes its inputs as arguments.
+function isDeloadDateIn(isoDate, mondays, settings) {
+  if (!isoDate) return false;
+  const mon = mondayOfIso(isoDate);
+  if (mondays && mondays.has(mon)) return true;
+  return !!settings && (settings.deload_week_monday === mon
+    || getMesocycleWeek(settings.mesocycle_start_monday, mon) === MESOCYCLE_WEEKS);
+}
+
+// Deload weight: 50% of a normal-week weight, rounded to 2.5 kg, at least 5 kg.
+function deloadWeight(kg) {
+  return Math.max(5, Math.round((kg * 0.5) / 2.5) * 2.5);
+}
+
+// The latest session per exercise from workout_sets rows sorted newest first, skipping every row
+// dated in a deload week, so comparisons and pre-fill always use the last NORMAL session — never a
+// lighter deload session (which would halve twice, or turn the next normal week into fake PRs).
+function latestNormalSessionByExercise(rows, isDeload) {
+  const latestDate = {}, out = {};
+  (rows || []).forEach(r => {
+    if (isDeload(r.workout_date)) return;
+    if (!latestDate[r.exercise_name]) latestDate[r.exercise_name] = r.workout_date;
+    if (r.workout_date !== latestDate[r.exercise_name]) return;
+    (out[r.exercise_name] = out[r.exercise_name] || []).push(r);
+  });
+  return out;
+}
+
+let deloadMondays = new Set();
+let deloadWeeksTableReady = false; // false until the 20261130_deload_weeks migration has been run
+let deloadWeeksPromise = null;
+function loadDeloadWeeks() {
+  if (!deloadWeeksPromise) {
+    deloadWeeksPromise = sb.from('deload_weeks').select('monday').then(({ data, error }) => {
+      if (error) { console.warn('deload_weeks not available (migration 20261130 not run?):', error.message); return; }
+      deloadMondays = new Set((data || []).map(r => r.monday));
+      deloadWeeksTableReady = true;
+    });
+  }
+  return deloadWeeksPromise;
+}
+
+// Remember a deload week permanently. No-op without the table, or if it is already stored.
+async function rememberDeloadWeek(monday) {
+  if (!deloadWeeksTableReady || deloadMondays.has(monday)) return;
+  const { error } = await sbWrite({ table: 'deload_weeks', op: 'upsert', payload: { monday }, opts: { onConflict: 'monday', ignoreDuplicates: true } });
+  if (error) { console.error('rememberDeloadWeek failed:', error.message); return; }
+  deloadMondays.add(monday);
+}
+
+function isDeloadDate(isoDate) {
+  return isDeloadDateIn(isoDate, deloadMondays, appSettings);
+}
+
+// ISO date of day d (0 = Mon) in the week at offset o.
+function dayIsoOf(o, d) {
+  const mon = wStart(o), dt = new Date(mon.date);
+  dt.setDate(mon.date.getDate() + d);
+  return localIso(dt);
+}
+
 /* ═══════════════════════════════════════════════════════════════
    LOCAL DATA HELPERS
 ═══════════════════════════════════════════════════════════════ */
@@ -2215,6 +2287,7 @@ function checkForPR(o, d, st, e) {
   const exObj = sess && sess.ex.find(x => x._id === e);
   if (!exObj) return;
   const exName = exObj.n;
+  if (isDeloadDate(dayIsoOf(o, d))) return; // no records during a deload week
   const k = eKey(o, d, st, e);
   if (celebratedPRSlots.has(k)) return;
   const prevSets = prevCache[exName];
@@ -2308,12 +2381,14 @@ function prefillExercise(o, d, exId, btnEl) {
 
   const k = eKey(o, d, st, exId);
   if (!LD[k]) LD[k] = { sets: [] };
+  const deload = isDeloadDate(dayIsoOf(o, d)); // deload week: 50% of the last normal session
 
   for (let s = 0; s < ex.s; s++) {
     const prevSet = getPrevSet(ex.n, s);
     if (!prevSet) continue;
     if (!LD[k].sets[s]) LD[k].sets[s] = {};
-    LD[k].sets[s].kg   = prevSet.weight_kg !== null ? String(prevSet.weight_kg) : '';
+    LD[k].sets[s].kg   = prevSet.weight_kg === null ? ''
+      : String(deload && prevSet.weight_kg > 0 ? deloadWeight(prevSet.weight_kg) : prevSet.weight_kg);
     LD[k].sets[s].reps = prevSet.reps       !== null ? String(prevSet.reps)      : '';
     LD[k].sets[s].prefilled = true;
 
@@ -2436,28 +2511,34 @@ async function loadPrevSession(o, d, requestId) {
   const dtDay2   = String(dt.getDate()).padStart(2, '0');
   const todayStr = `${dtYear2}-${dtMonth2}-${dtDay2}`;
 
-  const { data, error } = await sb
-    .from('workout_sets')
-    .select('workout_date,exercise_name,set_number,weight_kg,reps')
-    .in('exercise_name', names)
-    .lt('workout_date', todayStr)
-    .order('workout_date', { ascending: false })
-    .order('set_number',   { ascending: true  })
-    .limit(300);
+  const { data, error } = await fetchRecentSetsPerExercise(names, todayStr);
 
   if (requestId !== treeniRequestId) return;
   if (error) { console.error('loadPrevSession failed:', error.message); return; }
   if (!data) return;
 
-  // Keep only the most recent date per exercise
-  const latestDate = {};
-  data.forEach(r => { if (!latestDate[r.exercise_name]) latestDate[r.exercise_name] = r.workout_date; });
+  // The most recent NORMAL session per exercise (deload weeks skipped)
+  prevCache = latestNormalSessionByExercise(data, isDeloadDate);
+}
 
-  data.forEach(r => {
-    if (r.workout_date !== latestDate[r.exercise_name]) return;
-    if (!prevCache[r.exercise_name]) prevCache[r.exercise_name] = [];
-    prevCache[r.exercise_name].push(r);
-  });
+// The newest sets of each exercise before beforeIso: one query per exercise, in parallel. A single
+// shared query with .limit(300) could fill up with frequently done exercises and miss the last
+// session of a rarely done one. 60 rows per exercise always reach past a deload week (at most
+// ~10 sets of one exercise per week) to the last normal session. Rows come back newest first per
+// exercise, as latestNormalSessionByExercise expects. Resolves to { data, error } like a query.
+const PREV_ROWS_PER_EXERCISE = 60;
+async function fetchRecentSetsPerExercise(names, beforeIso) {
+  const results = await Promise.all([...new Set(names)].map(name => sb
+    .from('workout_sets')
+    .select('workout_date,exercise_name,set_number,weight_kg,reps')
+    .eq('exercise_name', name)
+    .lt('workout_date', beforeIso)
+    .order('workout_date', { ascending: false })
+    .order('set_number',   { ascending: true  })
+    .limit(PREV_ROWS_PER_EXERCISE)));
+  const failed = results.find(r => r.error);
+  if (failed) return { data: null, error: failed.error };
+  return { data: results.flatMap(r => r.data || []), error: null };
 }
 
 async function loadStuckWeightCache(o, d, requestId) {
@@ -2484,9 +2565,10 @@ async function loadStuckWeightCache(o, d, requestId) {
   if (error) { console.error('loadStuckWeightCache failed:', error.message); return; }
   if (!data) return;
 
-  // Group by exercise, keep only the 2 most recent distinct dates per exercise.
+  // Group by exercise, keep only the 2 most recent distinct NORMAL-week dates per exercise.
   const byExercise = {};
   data.forEach(r => {
+    if (isDeloadDate(r.workout_date)) return;
     if (!byExercise[r.exercise_name]) byExercise[r.exercise_name] = { dates: [], byDate: {} };
     const eb = byExercise[r.exercise_name];
     if (!eb.byDate[r.workout_date]) {
@@ -2670,14 +2752,17 @@ const getPrevSet = (exName, setIdx) => {
 
 /* ═══════════════════════════════════════════════════════════════
    SET STATUS LOGIC
-   Returns: 'undone' | 'prefilled' | 'worse' | 'same' | 'better'
+   Returns: 'undone' | 'prefilled' | 'logged' | 'worse' | 'same' | 'better'
+   'logged' = entered, but not compared (neutral: deload week, no ▲●▼)
 ═══════════════════════════════════════════════════════════════ */
-function setStatus(sd, prev) {
+const COLLAPSIBLE_STATUSES = ['logged', 'same', 'better', 'worse'];
+function setStatus(sd, prev, neutral = false) {
   const kg   = numOrNull(parseFloat(sd && sd.kg));
   const reps = numOrNull(parseInt(sd && sd.reps));
 
   if (kg === null && reps === null) return 'undone';
   if (sd && sd.prefilled) return 'prefilled';
+  if (neutral) return 'logged';
   if (!prev || (prev.weight_kg === null && prev.reps === null)) return 'same';
 
   const pKg = prev.weight_kg || 0, pReps = prev.reps || 0;
@@ -2749,14 +2834,14 @@ function updateSetBox(o, d, e, s) {
   const exObj = sess && sess.ex.find(x => x._id === e);
   const exName = exObj ? exObj.n : null;
   const prev = exName ? getPrevSet(exName, s) : null;
-  const status = setStatus(sd, prev);
+  const status = setStatus(sd, prev, isDeloadDate(dayIsoOf(o, d)));
 
   // Manual typing (saveSet) must never auto-collapse a row out from under the person
   // editing it — only the confirm-tap promotion flow explicitly adds is-collapsed
   // (in confirmPrefilledSet) right before calling this function. So: preserve whatever
   // collapse state the row already had, as long as the new status still allows it.
   const wasCollapsed = box.classList.contains('is-collapsed');
-  const stillCollapsible = status === 'same' || status === 'better' || status === 'worse';
+  const stillCollapsible = COLLAPSIBLE_STATUSES.includes(status);
   box.className = `set-table-row s-${status}`;
   if (wasCollapsed && stillCollapsible) box.classList.add('is-collapsed');
 
@@ -3090,9 +3175,8 @@ async function checkBestRunningWeek(offset = wOff) {
 async function checkPlateau(offset = wOff) {
   // Deload weeks are skipped (manually marked, or mesocycle week 6): lighter loads there are
   // planned, not a stall. The check compares the last three NON-deload weeks.
-  const s = await loadAppSettings();
-  const isDeloadMonday = iso => !!s && (s.deload_week_monday === iso
-    || getMesocycleWeek(s.mesocycle_start_monday, iso) === MESOCYCLE_WEEKS);
+  const [s] = await Promise.all([loadAppSettings(), loadDeloadWeeks()]);
+  const isDeloadMonday = iso => isDeloadDateIn(iso, deloadMondays, s);
   if (isDeloadMonday(wStart(offset).iso)) return null;
   const weekOffsets = [];
   for (let i = 0; weekOffsets.length < 3 && i < 8; i++) {
@@ -3515,6 +3599,8 @@ async function markThisWeekDeload() {
   });
   if (error) { console.error('markThisWeekDeload failed:', error.message); return; }
   appSettings = null;
+  await loadDeloadWeeks();
+  await rememberDeloadWeek(monday);
   loadHuomioita();
 }
 
@@ -3641,8 +3727,10 @@ async function renderTreeni() {
   await loadWeekActivityData(wOff, requestId);
   if (requestId !== treeniRequestId) return;
 
-  await ensureMesocycle();
+  await Promise.all([ensureMesocycle(), loadDeloadWeeks()]);
   if (requestId !== treeniRequestId) return;
+  // Mesocycle week 6 (or a week marked light) is remembered permanently in deload_weeks.
+  if (isDeloadDate(wStart(0).iso)) rememberDeloadWeek(wStart(0).iso);
 
   const ws = wStart(wOff), wk = isoWeek(ws.date);
   const meso = mesoWeekFor(wOff);
@@ -3950,6 +4038,8 @@ async function renderSession(requestId) {
   const done    = isDone(wOff, aDay, st);
   const started = isStarted(wOff, aDay, st);
   const locked  = !started || done;
+  // Deload week (mesocycle week 6 or marked by hand): 50% pre-fill, neutral comparison, no PRs.
+  const isDeloadDay = isDeloadDate(dayIsoOf(wOff, aDay));
 
   // Mesocycle banners, current week only: week 5 = peak week, week 6 = deload.
   const mesoNow = wOff === 0 ? mesoWeekFor(0) : null;
@@ -3979,10 +4069,9 @@ async function renderSession(requestId) {
     const noSetsYet = !ed.sets || !ed.sets.length || ed.sets.every(s => !s || (!s.kg && !s.reps));
     if (prev && started && !done && noSetsYet) {
       const repsList = prev.map(s => s.reps).filter(r => r != null);
-      // Mesocycle week 6 (current week only): 50% of last session's weights, no progression.
-      const isMesoDeload = wOff === 0 && mesoWeekFor(0) === MESOCYCLE_WEEKS;
-      const isDeloadWeek = isMesoDeload || !!(appSettings && appSettings.deload_week_monday === wStart(wOff).iso);
-      const cleanly = !isDeloadWeek && repsList.length > 0 && repsList.every(r => r >= repsList[0]);
+      // Deload week: 50% of the last NORMAL session's weights (prev never comes from a deload
+      // week, so a second occurrence in the same week is not halved again), no progression.
+      const cleanly = !isDeloadDay && repsList.length > 0 && repsList.every(r => r >= repsList[0]);
       const k = eKey(wOff, aDay, st, exId);
       if (!LD[k]) LD[k] = { sets: [] };
       let anyApplied = false;
@@ -3992,8 +4081,8 @@ async function renderSession(requestId) {
         if (!LD[k].sets[s]) LD[k].sets[s] = {};
         if (prevSet.weight_kg != null) {
           let suggestedKg = prevSet.weight_kg;
-          if (isMesoDeload && prevSet.weight_kg > 0) {
-            suggestedKg = Math.max(5, Math.round((prevSet.weight_kg * 0.5) / 2.5) * 2.5);
+          if (isDeloadDay && prevSet.weight_kg > 0) {
+            suggestedKg = deloadWeight(prevSet.weight_kg);
           } else if (cleanly) {
             suggestedKg = Math.round((prevSet.weight_kg * 1.025) / 2.5) * 2.5;
             if (suggestedKg <= prevSet.weight_kg) suggestedKg = prevSet.weight_kg + 2.5;
@@ -4012,7 +4101,7 @@ async function renderSession(requestId) {
     // PR-tarkistus
     const cWeights = (ed.sets || []).filter(s => !(s && s.prefilled)).map(s => parseFloat(s && s.kg)).filter(n => !isNaN(n));
     const pWeights = prev ? prev.map(s => s.weight_kg || 0) : [];
-    const isPR = done && pWeights.length > 0 && cWeights.length > 0 && Math.max(...cWeights) > Math.max(...pWeights);
+    const isPR = done && !isDeloadDay && pWeights.length > 0 && cWeights.length > 0 && Math.max(...cWeights) > Math.max(...pWeights);
 
     // Sarjojen edistyminen
     const doneCount = (ed.sets || []).filter(s => {
@@ -4030,7 +4119,7 @@ async function renderSession(requestId) {
 
     // Paino jumissa -vihje: sama paino + kohdetoistot täynnä 2 kertaa putkeen tässä session_typessa.
     const stuck = stuckCache[ex.n];
-    const stuckHint = stuck && started && !done && doneCount === 0
+    const stuckHint = stuck && started && !done && doneCount === 0 && !isDeloadDay
       ? `<div class="ex-stuck-hint" id="ex-stuck-${wOff}-${aDay}-${exId}">
            <span style="display:inline-flex;align-items:center;gap:6px">${svgIcon('dumbbell', 'var(--green)', 16)}Sama paino 2 kertaa putkeen, kaikki toistot täynnä</span>
            <button onclick="applySuggestedWeight(${wOff},${aDay},${exId})">Kokeile ${String(suggestBumpedWeight(stuck.weight)).replace('.', ',')} kg</button>
@@ -4062,14 +4151,14 @@ async function renderSession(requestId) {
     for (let s = 0; s < ex.s; s++) {
       const sd = (ed.sets && ed.sets[s]) || {};
       const prevSet = getPrevSet(ex.n, s);
-      const status  = setStatus(sd, prevSet);
+      const status  = setStatus(sd, prevSet, isDeloadDay);
       const prevStr = prevSet ? `${prevSet.weight_kg ?? '?'}×${prevSet.reps ?? '?'}` : '—';
       const statusIcon = { worse: '▼ ', same: '● ', better: '▲ ', prefilled: '↓ ' }[status] || '';
       const checkVisible = status !== 'undone' && status !== 'prefilled';
 
       const orm = status !== 'prefilled' ? calc1RM(parseFloat(sd.kg), parseInt(sd.reps)) : null;
       const confirmTap = status === 'prefilled' ? ` onclick="confirmPrefilledSet(${wOff},${aDay},${exId},${s})" style="cursor:pointer"` : '';
-      const isCollapsed = status === 'same' || status === 'better' || status === 'worse';
+      const isCollapsed = COLLAPSIBLE_STATUSES.includes(status);
       const isNext = s === nextIdx;
       const showProgBadge = status === 'prefilled' && prevSet && prevSet.weight_kg != null && parseFloat(sd.kg) > prevSet.weight_kg;
 
