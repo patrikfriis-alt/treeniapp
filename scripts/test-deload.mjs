@@ -104,6 +104,35 @@ for (const [settings, mondays] of [[today, none], [today, table], [nextCycle, ta
   assert.deepEqual(kgs(p['Alatalja vivullinen']), [82, 82, 79, 79]);
 }
 
+// Case 5 — never halved twice when deload sources overlap. Halving happens in one place per
+// pre-fill (deloadWeight(prev)), and prev never comes from a deload week, whatever marked it.
+const R = [ // a rarely varied exercise: 100 kg in normal weeks
+  ...S('2027-01-06', 't1', 'X', [50], 10),   // cycle week 6 (start 30.11 → 4.1.2027) — already a deload session
+  ...S('2026-12-30', 't1', 'X', [50], 10),   // week 5 marked light by hand (deload_week_monday 28.12)
+  ...S('2026-12-23', 't1', 'X', [100], 10),  // week 4, normal
+];
+const prevX = (date, settings, mondays) =>
+  latest(R.filter(r => r.workout_date < date), d => isDeloadIn(d, mondays, settings))['X'];
+// 5a. Same week marked by hand AND cycle week 6 AND in the table → one boolean; base is the last
+//     normal week (rows without the week-5 light session) → 100 → 50
+const both = { mesocycle_start_monday: '2026-11-30', deload_week_monday: '2027-01-04' };
+const R1 = R.filter(r => r.workout_date !== '2026-12-30');
+assert.equal(isDeloadIn('2027-01-08', new Set(['2027-01-04']), both), true);
+assert.equal(latest(R1.filter(r => r.workout_date < '2027-01-08'), d => isDeloadIn(d, new Set(['2027-01-04']), both))['X'][0].weight_kg, 100);
+assert.equal(half(100), 50);
+// 5b. Week 5 marked light by hand, then cycle week 6: week 6 skips BOTH light weeks → base is
+//     week 4 (100 kg) → 50, not 25. (Table holds both Mondays, as rememberDeloadWeek stores them.)
+const manualThenCycle = { mesocycle_start_monday: '2026-11-30', deload_week_monday: '2027-01-04' };
+const bothWeeks = new Set(['2026-12-28', '2027-01-04']);
+assert.equal(prevX('2027-01-08', manualThenCycle, bothWeeks)[0].workout_date, '2026-12-23');
+assert.equal(half(prevX('2027-01-08', manualThenCycle, bothWeeks)[0].weight_kg), 50);
+// 5c. Second occurrence in the same week (after the 6.1. deload session) → still 100 → 50
+assert.equal(half(prevX('2027-01-09', manualThenCycle, bothWeeks)[0].weight_kg), 50);
+// 5d. KNOWN LIMIT without the deload_weeks migration: deload_week_monday (28.12) is overwritten by
+//     week 6 (4.1.), so the hand-marked week 5 is forgotten and its 50 kg would be halved to 25.
+//     With the table (5b) this cannot happen — the migration must be run before marking weeks by hand.
+assert.equal(prevX('2027-01-08', manualThenCycle, new Set())[0].weight_kg, 50);
+
 // Neutral comparison in deload weeks: entered sets are 'logged' (no ▲●▼), still collapsible
 const prevSet = { weight_kg: 59, reps: 12 };
 assert.equal(status({ kg: '30', reps: '12' }, prevSet, true), 'logged');
