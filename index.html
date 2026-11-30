@@ -661,6 +661,27 @@ input[type=datetime-local]::-webkit-calendar-picker-indicator { filter: invert(.
   gap: 8px;
 }
 .ex-block-title { font-size:var(--fs-md); font-weight:600; color:#fff; letter-spacing:-0.01em; }
+/* Exercise guide (i): 22px circle, 44px touch target via negative margins → header height unchanged */
+.ex-title-row { display:flex; align-items:center; }
+.ex-guide-slot { display:inline-flex; flex:none; }
+.ex-guide-btn {
+  width:44px; height:44px; margin:-13px -11px -13px -5px; padding:0;
+  display:inline-flex; align-items:center; justify-content:center;
+  background:none; border:0; cursor:pointer; -webkit-tap-highlight-color:transparent;
+}
+.ex-guide-btn span {
+  width:20px; height:20px; border-radius:50%; box-sizing:border-box;
+  border:1.5px solid var(--text3); color:var(--text2);
+  font-size:12px; font-weight:700; font-style:italic; font-family:Georgia, 'Times New Roman', serif;
+  display:flex; align-items:center; justify-content:center; line-height:1;
+}
+.ex-guide-btn:active span, .ex-guide-btn:focus-visible span { border-color:var(--accent); color:var(--accent); }
+.guide-title { font-size:var(--fs-lg, 20px); font-weight:700; color:var(--text); margin:6px 0 4px; }
+.guide-section-h { margin:18px 0 6px; font-size:var(--fs-xs); font-weight:700; letter-spacing:.08em; text-transform:uppercase; color:var(--text3); }
+.guide-section p { margin:0 0 6px; font-size:var(--fs-base); line-height:1.5; color:var(--text2); }
+.guide-section ul { margin:0 0 6px; padding-left:20px; }
+.guide-section li { margin:0 0 4px; font-size:var(--fs-base); line-height:1.5; color:var(--text2); }
+.guide-video-link { display:inline-block; margin-top:20px; color:var(--accent); font-weight:600; text-decoration:none; }
 .ex-block-sub   { font-size:var(--fs-sm); color:rgba(255,255,255,0.5); margin-top:2px; }
 .catchup-heading { margin: 22px 2px 10px; font-size: var(--fs-xs); font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--amber, var(--accent)); }
 .off-program-heading { color: var(--text3); }
@@ -1719,7 +1740,7 @@ body.sidebar-open #app-scroll { overflow: hidden; }
 <div id="sidebar-overlay" onclick="closeSidebar()"></div>
 <div id="sidebar">
   <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:20px;">
-    <div class="version-chip" style="margin:0">v1.46.0</div>
+    <div class="version-chip" style="margin:0">v1.47.0</div>
     <button onclick="closeSidebar()" style="background:none;border:none;color:var(--text2);font-size:var(--fs-xl);cursor:pointer;line-height:1;">✕</button>
   </div>
   <div style="font-size:var(--fs-xs);font-weight:600;color:var(--text3);text-transform:uppercase;letter-spacing:.08em;margin-bottom:12px;">Navigointi</div>
@@ -3960,7 +3981,7 @@ function offProgramLogsHtml(o, d, sess) {
     html += `<div class="ex-block off-program">
       <div class="ex-block-header">
         <div>
-          <div class="ex-block-title" data-ex="${n.replace(/"/g,'&quot;')}" onclick="openExerciseModal(this.dataset.ex)" style="cursor:pointer">${escapeHtml(n)}</div>
+          <div class="ex-title-row"><div class="ex-block-title" data-ex="${n.replace(/"/g,'&quot;')}" onclick="openExerciseModal(this.dataset.ex)" style="cursor:pointer">${escapeHtml(n)}</div>${guideSlotHtml(n)}</div>
           <div class="ex-block-sub">${rows.length} ${rows.length === 1 ? 'sarja' : 'sarjaa'} · vain luku</div>
         </div>
       </div>
@@ -3978,6 +3999,114 @@ function offProgramLogsHtml(o, d, sess) {
     html += `</div></div>`;
   });
   return html;
+}
+
+/* ─── Exercise guides ("ohjepankki") ────────────────────────────────
+   Table exercise_guides (read-only for the app), linked by the EXACT exercise name. All guides
+   are fetched once at startup and cached in localStorage, so the (i) buttons render immediately
+   and keep working when the network drops. If the table is missing or the fetch fails, the app
+   works as before — just without buttons. */
+const EXERCISE_GUIDES_KEY = 'exerciseGuides_v1';
+const GUIDE_SECTIONS = [
+  ['setup', 'Asento ja säädöt'],
+  ['execution', 'Suoritus'],
+  ['mistakes', 'Yleiset virheet'],
+  ['elbow_note', 'Kyynärpäävinkki'],
+];
+let exerciseGuides = new Map();
+let exerciseGuidesSignature = '';
+
+// Changes whenever a guide is added, edited (updated_at trigger) or removed (row count).
+function guidesSignature(rows) {
+  const newest = (rows || []).reduce((m, r) => (r.updated_at && r.updated_at > m ? r.updated_at : m), '');
+  return `${(rows || []).length}|${newest}`;
+}
+
+function guideHasContent(g) {
+  return !!g && (GUIDE_SECTIONS.some(([k]) => g[k] && String(g[k]).trim()) || !!(g.video_search && String(g.video_search).trim()));
+}
+
+// Plain text → HTML: lines starting with "- " become a bullet list, other lines paragraphs.
+// Everything is escaped; blank lines are skipped.
+function guideTextHtml(text) {
+  let html = '', inList = false;
+  String(text || '').split(/\r?\n/).forEach(raw => {
+    const line = raw.trim();
+    if (!line) return;
+    const bullet = /^-\s+/.test(line);
+    if (bullet && !inList) { html += '<ul>'; inList = true; }
+    if (!bullet && inList) { html += '</ul>'; inList = false; }
+    html += bullet ? `<li>${escapeHtml(line.replace(/^-\s+/, ''))}</li>` : `<p>${escapeHtml(line)}</p>`;
+  });
+  if (inList) html += '</ul>';
+  return html;
+}
+
+// The sheet body for one guide: only non-empty sections, plus a YouTube search link.
+function guideSheetHtml(name, g) {
+  let html = `<div class="guide-title">${escapeHtml(name)}</div>`;
+  GUIDE_SECTIONS.forEach(([key, heading]) => {
+    const body = guideTextHtml(g && g[key]);
+    if (body) html += `<div class="guide-section"><div class="guide-section-h">${heading}</div>${body}</div>`;
+  });
+  const q = g && g.video_search && String(g.video_search).trim();
+  if (q) {
+    html += `<a class="guide-video-link" href="https://www.youtube.com/results?search_query=${encodeURIComponent(q)}" target="_blank" rel="noopener noreferrer">Etsi video YouTubesta ↗</a>`;
+  }
+  return html;
+}
+
+function setExerciseGuides(rows) {
+  exerciseGuides = new Map((rows || []).filter(r => r && r.exercise_name && guideHasContent(r)).map(r => [r.exercise_name, r]));
+  exerciseGuidesSignature = guidesSignature(rows);
+}
+
+function loadCachedExerciseGuides() {
+  try {
+    const cached = JSON.parse(localStorage.getItem(EXERCISE_GUIDES_KEY) || 'null');
+    if (cached && Array.isArray(cached.rows)) setExerciseGuides(cached.rows);
+  } catch (e) {
+    console.warn('exercise guide cache unreadable, ignored:', e.message);
+  }
+}
+
+// Background refresh. On any error the current (cached) guides stay as they are.
+async function refreshExerciseGuides() {
+  const { data, error } = await sb.from('exercise_guides')
+    .select('exercise_name,setup,execution,mistakes,elbow_note,video_search,updated_at');
+  if (error) { console.warn('exercise_guides not available (migration 20261201 not run?):', error.message); return; }
+  const rows = data || [];
+  if (guidesSignature(rows) === exerciseGuidesSignature) return;
+  setExerciseGuides(rows);
+  try { localStorage.setItem(EXERCISE_GUIDES_KEY, JSON.stringify({ signature: exerciseGuidesSignature, rows })); }
+  catch (e) { console.warn('exercise guide cache not saved:', e.message); }
+  updateGuideSlots();
+}
+
+// (i) button for an exercise, or '' when it has no guide. The name travels in the slot's
+// data-ex attribute; stopPropagation keeps the title's own tap (history modal) separate.
+function guideButtonHtml(name) {
+  if (!exerciseGuides.has(name)) return '';
+  return `<button type="button" class="ex-guide-btn" aria-label="Ohje: ${escapeHtml(name)}" onclick="event.stopPropagation();openExerciseGuide(this.parentElement.dataset.ex)"><span>i</span></button>`;
+}
+
+function guideSlotHtml(name) {
+  return `<span class="ex-guide-slot" data-ex="${escapeHtml(name)}">${guideButtonHtml(name)}</span>`;
+}
+
+// Fill the slots already on screen (after a background refresh) without re-rendering the page,
+// so a set being typed is never disturbed.
+function updateGuideSlots() {
+  document.querySelectorAll('.ex-guide-slot').forEach(el => { el.innerHTML = guideButtonHtml(el.dataset.ex); });
+}
+
+function openExerciseGuide(name) {
+  const g = exerciseGuides.get(name);
+  if (!g) return;
+  const { modal } = createModalOverlay('ex-guide-overlay', 1000);
+  modal.style.cssText = 'background:var(--surface);border:1px solid var(--border2);padding:24px 22px calc(28px + env(safe-area-inset-bottom));width:100%;';
+  modal.innerHTML = guideSheetHtml(name, g)
+    + `<button class="btn" style="display:block;margin-top:20px;background:var(--surface2);color:var(--text2);width:100%;" onclick="document.getElementById('ex-guide-overlay').remove()">Sulje</button>`;
 }
 
 async function setActiveSession(o, d, st) {
@@ -4129,7 +4258,7 @@ async function renderSession(requestId) {
     html += `<div class="ex-block">
       <div class="ex-block-header">
         <div>
-          <div class="ex-block-title" data-ex="${ex.n.replace(/"/g,'&quot;')}" onclick="openExerciseModal(this.dataset.ex)" style="cursor:pointer">${escapeHtml(ex.n)}<span class="ex-check" id="ex-check-${wOff}-${aDay}-${exId}"${exDone ? '' : ' style="display:none"'}>✓</span>${isPR ? '<span class="pr-badge">PR</span>' : ''}</div>
+          <div class="ex-title-row"><div class="ex-block-title" data-ex="${ex.n.replace(/"/g,'&quot;')}" onclick="openExerciseModal(this.dataset.ex)" style="cursor:pointer">${escapeHtml(ex.n)}<span class="ex-check" id="ex-check-${wOff}-${aDay}-${exId}"${exDone ? '' : ' style="display:none"'}>✓</span>${isPR ? '<span class="pr-badge">PR</span>' : ''}</div>${guideSlotHtml(ex.n)}</div>
           <div class="ex-block-sub">${escapeHtml(ex.t)}</div>
           ${catchupTag}
         </div>
@@ -9369,6 +9498,7 @@ async function flushQueue() {
 }
 
 window.addEventListener('online', flushQueue);
+window.addEventListener('online', () => refreshExerciseGuides());
 
 /* ═══════════════════════════════════════════════════════════════
    INIT
@@ -9382,7 +9512,9 @@ window.addEventListener('online', flushQueue);
     if (el) el.value = localIso(new Date());
   });
 
+  loadCachedExerciseGuides();   // (i) buttons from the cache on the first render
   const programLoaded = await loadProgram();
+  refreshExerciseGuides();      // background refresh; failures leave the cache as it is
   if (programLoaded) {
     migrateLD_v2();
     migrateLD_v3();
