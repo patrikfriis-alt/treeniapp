@@ -1738,7 +1738,7 @@ body.sidebar-open #app-scroll { overflow: hidden; }
 <div id="sidebar-overlay" onclick="closeSidebar()"></div>
 <div id="sidebar">
   <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:20px;">
-    <div class="version-chip" style="margin:0">v1.47.0</div>
+    <div class="version-chip" style="margin:0">v1.48.0</div>
     <button onclick="closeSidebar()" style="background:none;border:none;color:var(--text2);font-size:var(--fs-xl);cursor:pointer;line-height:1;">✕</button>
   </div>
   <div style="font-size:var(--fs-xs);font-weight:600;color:var(--text3);text-transform:uppercase;letter-spacing:.08em;margin-bottom:12px;">Navigointi</div>
@@ -2530,14 +2530,31 @@ async function loadPrevSession(o, d, requestId) {
   const dtDay2   = String(dt.getDate()).padStart(2, '0');
   const todayStr = `${dtYear2}-${dtMonth2}-${dtDay2}`;
 
-  const { data, error } = await fetchRecentSetsPerExercise(names, todayStr);
+  const { data, error } = await fetchPrevSessions(names, todayStr, st, isDeloadDate);
 
   if (requestId !== treeniRequestId) return;
   if (error) { console.error('loadPrevSession failed:', error.message); return; }
   if (!data) return;
 
-  // The most recent NORMAL session per exercise (deload weeks skipped)
-  prevCache = latestNormalSessionByExercise(data, isDeloadDate);
+  prevCache = data;
+}
+
+// "Last time" for each exercise = the most recent NORMAL session (deload weeks skipped) of the
+// SAME session type (t1 vs last t1), so an exercise that is in t1 and t3 is not compared across
+// sessions. Fallback: an exercise never done in this session type outside deload weeks (e.g. newly
+// added to it) uses its latest normal session of any type, as before. Feeds ▲●▼, pre-fill and the
+// PR toast. Resolves to { data: { [exerciseName]: rows }, error }.
+async function fetchPrevSessions(names, beforeIso, sessionType, isDeload) {
+  const same = await fetchRecentSetsPerExercise(names, beforeIso, sessionType);
+  if (same.error) return same;
+  const prev = latestNormalSessionByExercise(same.data, isDeload);
+  const missing = [...new Set(names)].filter(n => !prev[n]);
+  if (!missing.length) return { data: prev, error: null };
+  const any = await fetchRecentSetsPerExercise(missing, beforeIso);
+  if (any.error) return any;
+  const anyPrev = latestNormalSessionByExercise(any.data, isDeload);
+  missing.forEach(n => { if (anyPrev[n]) prev[n] = anyPrev[n]; });
+  return { data: prev, error: null };
 }
 
 // The newest sets of each exercise before beforeIso: one query per exercise, in parallel. A single
@@ -2545,16 +2562,21 @@ async function loadPrevSession(o, d, requestId) {
 // session of a rarely done one. 60 rows per exercise always reach past a deload week (at most
 // ~10 sets of one exercise per week) to the last normal session. Rows come back newest first per
 // exercise, as latestNormalSessionByExercise expects. Resolves to { data, error } like a query.
+// sessionType (optional) limits the rows to one session type ('t1' …).
 const PREV_ROWS_PER_EXERCISE = 60;
-async function fetchRecentSetsPerExercise(names, beforeIso) {
-  const results = await Promise.all([...new Set(names)].map(name => sb
-    .from('workout_sets')
-    .select('workout_date,exercise_name,set_number,weight_kg,reps')
-    .eq('exercise_name', name)
-    .lt('workout_date', beforeIso)
-    .order('workout_date', { ascending: false })
-    .order('set_number',   { ascending: true  })
-    .limit(PREV_ROWS_PER_EXERCISE)));
+async function fetchRecentSetsPerExercise(names, beforeIso, sessionType) {
+  const results = await Promise.all([...new Set(names)].map(name => {
+    let q = sb
+      .from('workout_sets')
+      .select('workout_date,exercise_name,set_number,weight_kg,reps')
+      .eq('exercise_name', name);
+    if (sessionType) q = q.eq('session_type', sessionType);
+    return q
+      .lt('workout_date', beforeIso)
+      .order('workout_date', { ascending: false })
+      .order('set_number',   { ascending: true  })
+      .limit(PREV_ROWS_PER_EXERCISE);
+  }));
   const failed = results.find(r => r.error);
   if (failed) return { data: null, error: failed.error };
   return { data: results.flatMap(r => r.data || []), error: null };
