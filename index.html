@@ -730,7 +730,7 @@ input[type=datetime-local]::-webkit-calendar-picker-indicator { filter: invert(.
   position: relative;
 }
 .set-table-row:last-child { border-bottom: none; }
-.set-table-row.s-undone    { background: rgba(255,62,62,0.04); }
+.set-table-row.s-undone    { background: transparent; }
 .set-table-row.s-prefilled { background: transparent; }
 .set-table-row.s-worse     { background: rgba(255,187,0,0.06); }
 .set-table-row.s-same      { background: rgba(0,242,255,0.06); border-left: 2px solid var(--accent); }
@@ -780,7 +780,7 @@ input[type=datetime-local]::-webkit-calendar-picker-indicator { filter: invert(.
 .set-collapsed .delta.flat { background: rgba(0,242,255,0.14);  color: var(--accent); }
 
 .set-tnum { font-size:var(--fs-sm); font-weight:700; white-space:nowrap; }
-.set-table-row.s-undone    .set-tnum { color: var(--red); }
+.set-table-row.s-undone    .set-tnum { color: var(--text3); }
 .set-table-row.s-worse     .set-tnum { color: var(--amber); }
 .set-table-row.s-same      .set-tnum { color: var(--accent); }
 .set-table-row.s-better    .set-tnum { color: var(--green); }
@@ -834,7 +834,11 @@ input[type=datetime-local]::-webkit-calendar-picker-indicator { filter: invert(.
   transition: border-color var(--t);
 }
 .set-tinput:focus    { border-color: var(--accent); }
-.set-tinput:disabled { opacity: 0.35; }
+.set-tinput:disabled { opacity: 0.55; }
+.set-tinput::placeholder {
+  font-family: 'Satoshi', -apple-system, BlinkMacSystemFont, 'SF Pro Display', sans-serif;
+  font-size: var(--fs-xs); font-weight: 500; color: var(--text3); opacity: 1;
+}
 
 .set-tprev {
   font-size: var(--fs-xs);
@@ -1304,7 +1308,7 @@ body.sidebar-open #app-scroll { overflow: hidden; }
 
   <div class="hero-metrics">
     <div class="hero-metric hero-metric--clickable" onclick="openWeeklyPercentModal()">
-      <div class="hero-metric-icon" data-icon="calendar" data-icon-color="var(--text2)" data-icon-bg="var(--surface2)"></div>
+      <div class="hero-metric-icon" data-icon="target" data-icon-color="var(--text2)" data-icon-bg="var(--surface2)"></div>
       <div class="hero-metric-val" id="koonti-ms-week">—</div>
       <div class="hero-metric-label">viikon aktiivisuus</div>
       <div class="hero-metric-bar-track"><div class="hero-metric-bar-fill" id="koonti-ms-week-bar" style="width:0%"></div></div>
@@ -1312,7 +1316,7 @@ body.sidebar-open #app-scroll { overflow: hidden; }
     <div class="hero-metric hero-metric--clickable" onclick="openMonthModal()">
       <div class="hero-metric-icon" data-icon="calendar" data-icon-color="var(--text2)" data-icon-bg="var(--surface2)"></div>
       <div class="hero-metric-val" id="koonti-ms-month">—</div>
-      <div class="hero-metric-label">kuukausi</div>
+      <div class="hero-metric-label">aerobiset / kk</div>
     </div>
     <div class="hero-metric hero-metric--clickable" id="koonti-deficit-wrap">
       <div class="hero-metric-icon" data-icon="scale" data-icon-color="var(--text2)" data-icon-bg="var(--surface2)"></div>
@@ -1739,7 +1743,7 @@ body.sidebar-open #app-scroll { overflow: hidden; }
 <div id="sidebar-overlay" onclick="closeSidebar()"></div>
 <div id="sidebar">
   <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:20px;">
-    <div class="version-chip" style="margin:0">v1.49.0</div>
+    <div class="version-chip" style="margin:0">v1.49.1</div>
     <button onclick="closeSidebar()" style="background:none;border:none;color:var(--text2);font-size:var(--fs-xl);cursor:pointer;line-height:1;">✕</button>
   </div>
   <div style="font-size:var(--fs-xs);font-weight:600;color:var(--text3);text-transform:uppercase;letter-spacing:.08em;margin-bottom:12px;">Navigointi</div>
@@ -4341,7 +4345,7 @@ async function renderSession(requestId) {
           <input class="set-tinput" type="text" inputmode="decimal" placeholder="kg" autocomplete="off" name="set-kg-${wOff}-${aDay}-${exId}-${s}"
             value="${sd.kg || ''}" ${locked ? 'disabled' : ''}
             onchange="saveSet(${wOff},${aDay},${exId},${s},'kg',this.value.replace(',','.'))">
-          <input class="set-tinput" type="text" inputmode="numeric" placeholder="tr" autocomplete="off" name="set-reps-${wOff}-${aDay}-${exId}-${s}"
+          <input class="set-tinput" type="text" inputmode="numeric" placeholder="toistot" autocomplete="off" name="set-reps-${wOff}-${aDay}-${exId}-${s}"
             value="${sd.reps || ''}" ${locked ? 'disabled' : ''}
             onchange="saveSet(${wOff},${aDay},${exId},${s},'reps',this.value)">
           <span class="set-tprev">
