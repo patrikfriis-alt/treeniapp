@@ -582,10 +582,10 @@ input[type=datetime-local]::-webkit-calendar-picker-indicator { filter: invert(.
 .week-btn:hover { background: var(--surface3); color: var(--text); }
 
 /* ─── Day tabs ───────────────────────────────────────────────── */
-.day-tabs { display: flex; gap: 5px; flex-wrap: wrap; margin-bottom: 12px; }
+/* One row of 7 on every phone width (flex-wrap pushed Sunday to its own row below ~400px) */
+.day-tabs { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 5px; margin-bottom: 12px; }
 .day-tab {
-  flex: 1;
-  min-width: 52px;
+  min-width: 0;
   padding: 8px 3px;
   text-align: center;
   background: var(--surface2);
@@ -597,6 +597,7 @@ input[type=datetime-local]::-webkit-calendar-picker-indicator { filter: invert(.
   transition: all var(--t);
 }
 .day-tab.active { background: var(--accent); color: #000; }
+.day-tab > span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .meso-banner { padding: 12px 14px; margin-bottom: 12px; border: 1px solid; border-radius: var(--radius-md); color: #fff; font-size: var(--fs-sm); line-height: 1.45; }
 .meso-banner--peak { background: #2e1f08; border-color: #EF9F27; }
 .meso-banner--deload { background: #2e0a0a; border-color: #E24B4A; }
@@ -1738,7 +1739,7 @@ body.sidebar-open #app-scroll { overflow: hidden; }
 <div id="sidebar-overlay" onclick="closeSidebar()"></div>
 <div id="sidebar">
   <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:20px;">
-    <div class="version-chip" style="margin:0">v1.48.0</div>
+    <div class="version-chip" style="margin:0">v1.49.0</div>
     <button onclick="closeSidebar()" style="background:none;border:none;color:var(--text2);font-size:var(--fs-xl);cursor:pointer;line-height:1;">✕</button>
   </div>
   <div style="font-size:var(--fs-xs);font-weight:600;color:var(--text3);text-transform:uppercase;letter-spacing:.08em;margin-bottom:12px;">Navigointi</div>
@@ -2239,6 +2240,7 @@ let forecastState = null;        // { latest, profile, forecast, weeks } tai nul
 
 /* ─── Rest timer ────────────────────────────────────────────── */
 let _restInterval = null;
+let _restEndMs = 0;
 const REST_DURATION = 90;
 
 function playRestDone() {
@@ -2262,29 +2264,42 @@ function playRestDone() {
   } catch (e) { /* AudioContext ei tuettu tai estetty */ }
 }
 
+// Seconds left until endMs, rounded up (shows 90 … 1, then 0 at the end time).
+function restSecondsLeft(endMs, nowMs) {
+  return Math.max(0, Math.ceil((endMs - nowMs) / 1000));
+}
+
+// The countdown is derived from a fixed end time, not from counting ticks: iOS pauses timers while
+// the phone is locked or the app is in the background, which made a tick counter fall behind.
+// If the rest ended while the app was hidden (more than REST_LATE_MS ago), no beep on return.
+const REST_LATE_MS = 3000;
 function startRestTimer() {
   stopRestTimer();
-  let remaining = (appSettings && appSettings.rest_timer_seconds) || REST_DURATION;
+  const duration = (appSettings && appSettings.rest_timer_seconds) || REST_DURATION;
   const el     = document.getElementById('rest-timer');
   const countEl = document.getElementById('rest-timer-count');
   if (!el || !countEl) return;
   el.classList.remove('hidden', 'done');
-  countEl.textContent = remaining;
-
-  _restInterval = setInterval(() => {
-    remaining--;
-    countEl.textContent = remaining;
-    if (remaining <= 0) {
-      clearInterval(_restInterval);
-      _restInterval = null;
-      el.classList.add('done');
-      countEl.textContent = '✓';
-      document.getElementById('rest-timer-label').textContent = 'Valmis!';
-      playRestDone();
-      setTimeout(() => stopRestTimer(), 2000);
-    }
-  }, 1000);
+  _restEndMs = Date.now() + duration * 1000;
+  countEl.textContent = duration;
+  _restInterval = setInterval(tickRestTimer, 250);
 }
+
+function tickRestTimer() {
+  const countEl = document.getElementById('rest-timer-count');
+  if (!_restInterval || !countEl) return;
+  const now = Date.now();
+  const remaining = restSecondsLeft(_restEndMs, now);
+  if (remaining > 0) { countEl.textContent = remaining; return; }
+  clearInterval(_restInterval);
+  _restInterval = null;
+  document.getElementById('rest-timer').classList.add('done');
+  countEl.textContent = '✓';
+  document.getElementById('rest-timer-label').textContent = 'Valmis!';
+  if (now - _restEndMs <= REST_LATE_MS) playRestDone();
+  setTimeout(() => stopRestTimer(), 2000);
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) tickRestTimer(); });
 
 function stopRestTimer() {
   if (_restInterval) { clearInterval(_restInterval); _restInterval = null; }
@@ -2340,14 +2355,7 @@ function saveSet(o, d, e, s, field, value) {
   if (sd && sd.kg && sd.reps) startRestTimer();
 
   checkForPR(o, d, st, e);
-
-  const timerKey = `${st}-${o}-${d}-${e}-${s}`;
-  clearTimeout(syncTimers[timerKey]);
-  const myTimer = setTimeout(async () => {
-    try { await syncSet(o, d, st, e, s); }
-    finally { if (syncTimers[timerKey] === myTimer) delete syncTimers[timerKey]; }
-  }, 500);
-  syncTimers[timerKey] = myTimer;
+  scheduleSyncSet(o, d, st, e, s);
 }
 
 function scheduleSyncSet(o, d, st, e, s) {
@@ -2365,13 +2373,27 @@ async function syncSet(o, d, st, e, s) {
   const ex = sess && sess.ex.find(x => x._id === e);
   if (!ex) return;
   const ed = getED(o, d, st, e), sd = ed.sets[s] || {};
-  if (!sd.kg && !sd.reps) return;
   const mon = wStart(o), dt = new Date(mon.date);
   dt.setDate(mon.date.getDate() + d);
-  const dtYear  = dt.getFullYear();
-  const dtMonth = String(dt.getMonth() + 1).padStart(2, '0');
-  const dtDay   = String(dt.getDate()).padStart(2, '0');
-  const dtIso   = `${dtYear}-${dtMonth}-${dtDay}`;
+  const dtIso = localIso(dt);
+  if (!sd.kg && !sd.reps) {
+    // Both fields emptied → remove the logged set, otherwise the server copy comes back on the
+    // next load (reconcileSessionWithServer) and stays in history and comparisons. Same key as
+    // the upsert below. payload is kept on the entry so a queued offline delete is recognised
+    // as pending by reconcileSessionWithServer.
+    const { error } = await sbWrite({
+      table: 'workout_sets',
+      op: 'delete',
+      payload: { workout_date: dtIso, exercise_name: ex.n, set_number: s + 1, session_type: st },
+      eq: [
+        { column: 'workout_date',  value: dtIso },
+        { column: 'exercise_name', value: ex.n },
+        { column: 'set_number',    value: s + 1 },
+      ],
+    });
+    if (error) console.error(`syncSet delete failed for "${ex.n}" set ${s + 1} on ${dtIso}:`, error.message);
+    return;
+  }
   const { error } = await sbWrite({
     table: 'workout_sets',
     op: 'upsert',
@@ -9468,9 +9490,15 @@ async function attemptWrite({ table, op, payload, eq, opts }) {
     let q = sb.from(table);
     if (op === 'insert') q = q.insert(payload);
     else if (op === 'upsert') q = q.upsert(payload, opts);
-    else if (op === 'update') q = q.update(payload).eq(eq.column, eq.value);
-    else if (op === 'delete') q = q.delete().eq(eq.column, eq.value);
+    else if (op === 'update') q = q.update(payload);
+    else if (op === 'delete') q = q.delete();
     else throw new Error(`sbWrite: unknown op "${op}"`);
+    // eq: one { column, value } or an array of them (all must match)
+    if (op === 'update' || op === 'delete') {
+      const eqs = Array.isArray(eq) ? eq : [eq];
+      if (!eqs.length || eqs.some(c => !c || !c.column)) throw new Error(`sbWrite: ${op} needs eq`);
+      eqs.forEach(c => { q = q.eq(c.column, c.value); });
+    }
     const { error } = await q;
     return { error: error || null };
   } catch (e) {
