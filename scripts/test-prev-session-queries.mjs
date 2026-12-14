@@ -10,14 +10,15 @@ const src = [
   grab(/const PREV_ROWS_PER_EXERCISE = \d+;/, 'PREV_ROWS_PER_EXERCISE'),
   grab(/\r?\nasync function fetchRecentSetsPerExercise\([\s\S]*?\r?\n\}\r?\n/, 'fetchRecentSetsPerExercise'),
   grab(/\r?\nfunction latestNormalSessionByExercise\([\s\S]*?\r?\n\}\r?\n/, 'latestNormalSessionByExercise'),
+  grab(/\r?\nasync function fetchPrevSessions\([\s\S]*?\r?\n\}\r?\n/, 'fetchPrevSessions'),
 ].join('\n');
 
 // Fake workout_sets: a frequent exercise with 400 rows (100 sessions × 4 sets, every day back from
-// 2026-11-27) and a rare one whose only session is old (2026-06-01).
+// 2026-11-27, alternating t1 / t3) and a rare one whose only session is old (2026-06-01, t2).
 const day = i => new Date(Date.UTC(2026, 10, 27 - i)).toISOString().slice(0, 10);
 const table = [];
-for (let i = 0; i < 100; i++) for (let s = 1; s <= 4; s++) table.push({ workout_date: day(i), exercise_name: 'Usein', set_number: s, weight_kg: 50 + (i % 3), reps: 10 });
-for (let s = 1; s <= 3; s++) table.push({ workout_date: '2026-06-01', exercise_name: 'Harvoin', set_number: s, weight_kg: 20, reps: 12 });
+for (let i = 0; i < 100; i++) for (let s = 1; s <= 4; s++) table.push({ workout_date: day(i), exercise_name: 'Usein', session_type: i % 2 ? 't3' : 't1', set_number: s, weight_kg: 50 + (i % 3), reps: 10 });
+for (let s = 1; s <= 3; s++) table.push({ workout_date: '2026-06-01', exercise_name: 'Harvoin', session_type: 't2', set_number: s, weight_kg: 20, reps: 12 });
 
 // Minimal PostgREST-like query builder: records each query, applies eq/in/lt/order/limit.
 function makeClient({ failFor } = {}) {
@@ -29,7 +30,7 @@ function makeClient({ failFor } = {}) {
       queries.push(q);
       const b = {
         select() { return b; },
-        eq(c, v) { q.filters.push(r => r[c] === v); q.eq = v; return b; },
+        eq(c, v) { q.filters.push(r => r[c] === v); if (c === 'exercise_name') q.eq = v; else q.st = v; return b; },
         in(c, vs) { q.filters.push(r => vs.includes(r[c])); return b; },
         lt(c, v) { q.filters.push(r => r[c] < v); q.lt = v; return b; },
         order(c, { ascending }) { q.orders.push([c, ascending]); return b; },
@@ -50,9 +51,15 @@ function makeClient({ failFor } = {}) {
 const run = async (names, before, opts) => {
   const { client, queries } = makeClient(opts);
   const ctx = { sb: client }; vm.createContext(ctx);
-  vm.runInContext(src + '\nthis.fetchRows = fetchRecentSetsPerExercise; this.latest = latestNormalSessionByExercise;', ctx);
+  vm.runInContext(src + '\nthis.fetchRows = fetchRecentSetsPerExercise; this.latest = latestNormalSessionByExercise; this.prevSessions = fetchPrevSessions;', ctx);
   const res = await ctx.fetchRows(names, before);
-  return { res, queries, latest: ctx.latest };
+  return { res, queries, latest: ctx.latest, ctx };
+};
+const runPrev = async (names, before, st, isDeload = () => false, opts) => {
+  const { client, queries } = makeClient(opts);
+  const ctx = { sb: client }; vm.createContext(ctx);
+  vm.runInContext(src + '\nthis.prevSessions = fetchPrevSessions;', ctx);
+  return { res: await ctx.prevSessions(names, before, st, isDeload), queries };
 };
 
 // 1. One query per distinct exercise, each with its own limit and the date bound
@@ -89,5 +96,52 @@ assert.equal(res.error.message, 'boom');
 ({ res, queries } = await run([], '2026-11-28'));
 assert.equal(queries.length, 0);
 assert.equal(res.data.length, 0);
+
+// ── Same session type (fetchPrevSessions) ──
+// 7. t1 is compared with the last t1, t3 with the last t3 — not with the other session
+//    (day(0) = 2026-11-27 is t1, day(1) = 2026-11-26 is t3)
+let r = await runPrev(['Usein'], '2026-11-28', 't1');
+assert.equal(r.res.error, null);
+assert.equal(r.res.data['Usein'][0].workout_date, day(0));
+assert.ok(r.queries.every(q => q.st === 't1'));
+r = await runPrev(['Usein'], '2026-11-28', 't3');
+assert.equal(r.res.data['Usein'][0].workout_date, day(1));
+assert.equal(r.res.data['Usein'].length, 4);
+// Same day, two sessions: each still gets its own previous session
+r = await runPrev(['Usein'], day(0), 't1');
+assert.equal(r.res.data['Usein'][0].workout_date, day(2));
+r = await runPrev(['Usein'], day(0), 't3');
+assert.equal(r.res.data['Usein'][0].workout_date, day(1));
+
+// 8. Deload weeks skipped within the same session type
+const deload4 = new Set(Array.from({ length: 4 }, (_, i) => day(i)));
+r = await runPrev(['Usein'], '2026-11-28', 't1', d => deload4.has(d));
+assert.equal(r.res.data['Usein'][0].workout_date, day(4));
+r = await runPrev(['Usein'], '2026-11-28', 't3', d => deload4.has(d));
+assert.equal(r.res.data['Usein'][0].workout_date, day(5));
+
+// 9. Fallback: never done in this session type → latest normal session of any type
+r = await runPrev(['Usein', 'Harvoin'], '2026-11-28', 't1');
+assert.equal(r.res.data['Harvoin'][0].workout_date, '2026-06-01');      // only ever done in t2
+assert.equal(r.res.data['Usein'][0].workout_date, day(0));               // same-type result kept
+const fallbackQs = r.queries.filter(q => q.st === undefined);
+assert.deepEqual(fallbackQs.map(q => q.eq), ['Harvoin']);               // fallback only for the missing one
+// No fallback query when every exercise has same-type history
+r = await runPrev(['Usein'], '2026-11-28', 't3');
+assert.equal(r.queries.length, 1);
+// Same-type history exists only in deload weeks → fallback to any type
+const allT2Deload = d => d === '2026-06-01';
+r = await runPrev(['Harvoin'], '2026-11-28', 't2', allT2Deload);
+assert.equal(r.res.data['Harvoin'], undefined);                          // its only session is a deload one
+// Nothing anywhere → no entry (no comparison, no pre-fill)
+r = await runPrev(['Uusi liike'], '2026-11-28', 't1');
+assert.equal(r.res.error, null);
+assert.equal(r.res.data['Uusi liike'], undefined);
+
+// 10. Errors propagate from either query
+r = await runPrev(['Usein'], '2026-11-28', 't1', () => false, { failFor: 'Usein' });
+assert.equal(r.res.error.message, 'boom');
+r = await runPrev(['Usein', 'Harvoin'], '2026-11-28', 't1', () => false, { failFor: 'Harvoin' });
+assert.equal(r.res.data, null);
 
 console.log('prev-session queries: all cases pass');
