@@ -189,7 +189,7 @@ nav button:not(.active):hover { color: var(--text); background: var(--surface2);
 /* ─── Forms ──────────────────────────────────────────────────── */
 .form-row { display: flex; gap: 8px; align-items: center; margin-bottom: 9px; }
 .form-row label { font-size: var(--fs-sm); color: var(--text2); min-width: 90px; }
-input[type=number], input[type=date], input[type=text], input[type=password], select {
+input[type=number], input[type=date], input[type=text], input[type=password], input[type=email], select {
   flex: 1;
   background: var(--surface2);
   border: 1px solid var(--border);
@@ -996,6 +996,26 @@ input[type=datetime-local]::-webkit-calendar-picker-indicator { filter: invert(.
 .day-state-dot.done   { background:var(--green); }
 .prefill-btn { font-size:var(--fs-xs); padding:4px 10px; background:var(--surface3); border:1px solid var(--border); border-radius:var(--radius-sm); color:var(--accent); cursor:pointer; white-space:nowrap; margin-top:6px; display:inline-block; }
 
+/* ─── Auth-gate (kirjautumisnäkymä) ─────────────────────────── */
+#auth-gate {
+  display: none;
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  background: var(--bg);
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  box-sizing: border-box;
+}
+#auth-gate.open { display: flex; }
+.auth-gate-box { width: 100%; max-width: 340px; }
+.auth-gate-title { font-size: 22px; font-weight: 700; color: var(--text); text-align: center; margin-bottom: 6px; }
+.auth-gate-subtitle { font-size: var(--fs-sm); color: var(--text2); text-align: center; margin-bottom: 24px; }
+#auth-gate-code-step { display: none; }
+#auth-gate-code-step.open { display: block; }
+
 /* ─── Sidebar ────────────────────────────────────────────────── */
 #sidebar {
   position: fixed;
@@ -1250,6 +1270,22 @@ body.sidebar-open #app-scroll { overflow: hidden; }
 </style>
 </head>
 <body>
+
+<div id="auth-gate">
+  <div class="auth-gate-box">
+    <div class="auth-gate-title">Valkku</div>
+    <div class="auth-gate-subtitle">Kirjaudu sisään jatkaaksesi</div>
+    <div id="auth-gate-email-step">
+      <input type="email" id="auth-gate-email" placeholder="sähköposti@esimerkki.fi" autocomplete="email" style="width:100%;box-sizing:border-box;">
+      <button class="btn-primary" onclick="sendAuthOtp()">Lähetä koodi</button>
+    </div>
+    <div id="auth-gate-code-step">
+      <input type="text" id="auth-gate-code" placeholder="6-numeroinen koodi" autocomplete="one-time-code" inputmode="numeric" style="width:100%;box-sizing:border-box;">
+      <button class="btn-primary" onclick="verifyAuthOtp()">Vahvista koodi</button>
+    </div>
+    <div id="auth-gate-status" class="status"></div>
+  </div>
+</div>
 
 <div id="offline-banner"><span id="offline-banner-text"></span><button id="offline-banner-discard-btn" onclick="discardStuckQueueEntries()">Poista jumissa olevat</button></div>
 
@@ -1743,7 +1779,7 @@ body.sidebar-open #app-scroll { overflow: hidden; }
 <div id="sidebar-overlay" onclick="closeSidebar()"></div>
 <div id="sidebar">
   <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:20px;">
-    <div class="version-chip" style="margin:0">v1.49.1</div>
+    <div class="version-chip" style="margin:0">v1.50.0</div>
     <button onclick="closeSidebar()" style="background:none;border:none;color:var(--text2);font-size:var(--fs-xl);cursor:pointer;line-height:1;">✕</button>
   </div>
   <div style="font-size:var(--fs-xs);font-weight:600;color:var(--text3);text-transform:uppercase;letter-spacing:.08em;margin-bottom:12px;">Navigointi</div>
@@ -1799,6 +1835,11 @@ body.sidebar-open #app-scroll { overflow: hidden; }
   <button id="export-food-btn" onclick="exportFoodLogCSV();closeSidebar()" style="display:flex;align-items:center;gap:10px;width:100%;padding:11px 0;background:none;border:none;color:var(--text);font-size:var(--fs-base);cursor:pointer;">
     <span data-icon="upload" style="display:inline-flex"></span> Vie ruokalogi (CSV)
   </button>
+  <div style="border-top:1px solid var(--border);margin-top:16px;padding-top:8px;">
+    <button id="signout-btn" onclick="signOutUser();closeSidebar()" style="display:flex;align-items:center;gap:10px;width:100%;padding:11px 0;background:none;border:none;color:var(--red);font-size:var(--fs-base);cursor:pointer;">
+      <span data-icon="logout" style="display:inline-flex"></span> Kirjaudu ulos
+    </button>
+  </div>
 </div>
 
 <script>
@@ -1831,6 +1872,7 @@ const ICONS = {
   trophy:    '<path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6" /><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18" /><path d="M4 22h16" /><path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22" /><path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22" /><path d="M18 2H6v7a6 6 0 0 0 12 0V2Z" />',
   bot:       '<path d="M12 8V4H8" /><rect width="16" height="12" x="4" y="8" rx="2" /><path d="M2 14h2" /><path d="M20 14h2" /><path d="M15 13v2" /><path d="M9 13v2" />',
   camera:    '<path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z" /><circle cx="12" cy="13" r="3" />',
+  logout:    '<path d="M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/>',
 };
 
 function svgIcon(name, color, size) {
@@ -1863,6 +1905,52 @@ function renderIcons() {
 const SB_URL = 'https://yznuzwbbyasgqeqllxic.supabase.co';
 const SB_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Inl6bnV6d2JieWFzZ3FlcWxseGljIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODU5MTUyOTIsImV4cCI6MjEwMTQ5MTI5Mn0.udLk-y8c8jTy19yzF3DGMYxStN4D-EiNq9WEKc0IqPM';
 const sb = supabase.createClient(SB_URL, SB_KEY);
+
+let authOtpEmail = '';
+
+async function sendAuthOtp() {
+  const emailEl = document.getElementById('auth-gate-email');
+  const email = emailEl.value.trim();
+  const statusEl = document.getElementById('auth-gate-status');
+  if (!email) return;
+  statusEl.textContent = '';
+  statusEl.className = 'status';
+  const { error } = await sb.auth.signInWithOtp({
+    email,
+    options: { shouldCreateUser: false },
+  });
+  if (error) {
+    console.error('sendAuthOtp failed:', error.message);
+    statusEl.textContent = 'Koodin lähetys epäonnistui, yritä uudelleen';
+    statusEl.className = 'status err';
+    return;
+  }
+  authOtpEmail = email;
+  document.getElementById('auth-gate-email-step').style.display = 'none';
+  document.getElementById('auth-gate-code-step').classList.add('open');
+  statusEl.textContent = `Tarkista sähköpostisi — lähetimme koodin osoitteeseen ${email}`;
+  statusEl.className = 'status ok';
+}
+
+async function verifyAuthOtp() {
+  const codeEl = document.getElementById('auth-gate-code');
+  const token = codeEl.value.trim();
+  const statusEl = document.getElementById('auth-gate-status');
+  if (!token || !authOtpEmail) return;
+  statusEl.textContent = '';
+  statusEl.className = 'status';
+  const { error } = await sb.auth.verifyOtp({ email: authOtpEmail, token, type: 'email' });
+  if (error) {
+    console.error('verifyAuthOtp failed:', error.message);
+    statusEl.textContent = 'Koodi ei täsmännyt, yritä uudelleen';
+    statusEl.className = 'status err';
+    return;
+  }
+}
+
+async function signOutUser() {
+  await sb.auth.signOut();
+}
 
 /* ═══════════════════════════════════════════════════════════════
    SCHEDULE & SESSIONS
@@ -9551,7 +9639,27 @@ window.addEventListener('online', () => refreshExerciseGuides());
 /* ═══════════════════════════════════════════════════════════════
    INIT
 ═══════════════════════════════════════════════════════════════ */
-(async () => {
+let appInitialized = false;
+
+function showAuthGate() {
+  document.getElementById('auth-gate').classList.add('open');
+  document.querySelector('nav').style.display = 'none';
+  authOtpEmail = '';
+  document.getElementById('auth-gate-email-step').style.display = '';
+  document.getElementById('auth-gate-code-step').classList.remove('open');
+  document.getElementById('auth-gate-email').value = '';
+  document.getElementById('auth-gate-code').value = '';
+  const statusEl = document.getElementById('auth-gate-status');
+  statusEl.textContent = '';
+  statusEl.className = 'status';
+}
+
+function hideAuthGate() {
+  document.getElementById('auth-gate').classList.remove('open');
+  document.querySelector('nav').style.display = '';
+}
+
+async function initApp() {
   renderIcons();
   updateOfflineBanner(loadQueue());
   flushQueue();
@@ -9571,7 +9679,19 @@ window.addEventListener('online', () => refreshExerciseGuides());
     console.error('Ohjelmadataa ei saatu ladattua — ohitetaan kertaluontoiset migraatiot tällä kertaa.');
   }
   loadKoonti();
-})();
+}
+
+sb.auth.onAuthStateChange(async (event, session) => {
+  if (session) {
+    hideAuthGate();
+    if (!appInitialized) {
+      appInitialized = true;
+      await initApp();
+    }
+  } else {
+    showAuthGate();
+  }
+});
 
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('sw.js').catch(e => console.warn('SW rekisteröinti epäonnistui:', e));
