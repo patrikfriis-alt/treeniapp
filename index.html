@@ -1282,6 +1282,7 @@ body.sidebar-open #app-scroll { overflow: hidden; }
     <div id="auth-gate-step-code" class="auth-gate-step">
       <input type="text" id="auth-gate-code" placeholder="6-numeroinen koodi" inputmode="numeric" autocomplete="one-time-code" style="width:100%;box-sizing:border-box;">
       <button class="btn-primary" onclick="verifyAuthCode()">Vahvista koodi</button>
+      <button type="button" onclick="resetAuthGateToEmailStep()" style="background:none;border:none;color:var(--text2);font-size:var(--fs-sm);cursor:pointer;margin-top:10px;text-decoration:underline;display:block;width:100%;">Vaihda sähköposti / lähetä uusi koodi</button>
     </div>
     <div id="auth-gate-status" class="status"></div>
   </div>
@@ -1779,7 +1780,7 @@ body.sidebar-open #app-scroll { overflow: hidden; }
 <div id="sidebar-overlay" onclick="closeSidebar()"></div>
 <div id="sidebar">
   <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:20px;">
-    <div class="version-chip" style="margin:0">v1.49.1</div>
+    <div class="version-chip" style="margin:0">v1.50.0</div>
     <button onclick="closeSidebar()" style="background:none;border:none;color:var(--text2);font-size:var(--fs-xl);cursor:pointer;line-height:1;">✕</button>
   </div>
   <div style="font-size:var(--fs-xs);font-weight:600;color:var(--text3);text-transform:uppercase;letter-spacing:.08em;margin-bottom:12px;">Navigointi</div>
@@ -1945,6 +1946,15 @@ async function verifyAuthCode() {
     return;
   }
   codeEl.value = '';
+}
+
+function resetAuthGateToEmailStep() {
+  document.getElementById('auth-gate-step-code').classList.remove('active');
+  document.getElementById('auth-gate-step-email').classList.add('active');
+  document.getElementById('auth-gate-code').value = '';
+  const statusEl = document.getElementById('auth-gate-status');
+  statusEl.textContent = '';
+  statusEl.className = 'status';
 }
 
 async function signOutUser() {
@@ -9643,6 +9653,8 @@ let appInitialized = false;
 function showAuthGate() {
   document.getElementById('auth-gate').classList.add('open');
   document.querySelector('nav').style.display = 'none';
+  resetAuthGateToEmailStep();
+  document.getElementById('auth-gate-email').value = '';
 }
 
 function hideAuthGate() {
@@ -9672,12 +9684,12 @@ async function initApp() {
   loadKoonti();
 }
 
-sb.auth.onAuthStateChange(async (event, session) => {
+sb.auth.onAuthStateChange((event, session) => {
   if (session) {
     hideAuthGate();
     if (!appInitialized) {
       appInitialized = true;
-      await initApp();
+      setTimeout(() => initApp(), 0);
     }
   } else {
     showAuthGate();
