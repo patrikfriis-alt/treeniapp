@@ -33,6 +33,8 @@ Add **Set Variable** actions for each of the following workout fields (available
    - **Otherwise**: **Set Variable** `DistanceFixed` = the Replace Text result
 4. Use `[DistanceFixed]` everywhere downstream in request bodies — **never** `[Distance]` directly or the raw Replace Text output. Otherwise an empty distance goes out as an empty string (`""`), which Postgres rejects — along with the entire row — with `22P02: invalid input syntax for type double precision` (found in production 2026-09-02: every indoor cycling/stair stepper/elliptical workout was silently vanishing because of this, until fixed).
 
+**Before continuing — the watch-sync switch (UNE-94, 2026-12):** every request below used to go straight to PostgREST with the anon key, back when every table's RLS policy was `using (true)` for the anon role. Requests now go to the `watch-sync` Edge Function (`supabase/functions/watch-sync`) instead, which authenticates the caller with its own shared secret (the `x-watch-sync-secret` header) and writes with the service-role key server-side — so the service_role key never needs to be copied into Shortcuts or anywhere else on the phone. The function sets `user_id` on every row itself (from its own `WATCH_SYNC_USER_ID` environment variable), so the request body no longer needs — and shouldn't include — a `user_id` field. Get the watch-sync secret (`WATCH_SYNC_SECRET`) from wherever it was set on the server; replace `<watch-sync-secret>` throughout this guide with that value.
+
 ## 4. Route by workout type (If/Otherwise)
 
 **Important about structure:** don't build four separate copies of the "Get Contents of URL" action nested inside four different If branches (one for Run, one for Walk, one for Hockey, one for the "other" branch). If even one of those branches never gets built, gets miscopied, or its Otherwise wiring comes loose during a later edit, that entire workout type silently vanishes — Shortcuts shows no error in "Run Immediately" mode. Instead build a single POST, preceded by a label-only step with no network calls, as below.
@@ -42,15 +44,16 @@ Add an **If** action: `WorkoutType` **contains** `Strength`
 ### If YES (gym):
 
 **Get Contents of URL:**
-- Method: `PATCH`
-- URL: `https://yznuzwbbyasgqeqllxic.supabase.co/rest/v1/workout_sessions?workout_date=eq.[EndDate]`
+- Method: `POST`
+- URL: `https://yznuzwbbyasgqeqllxic.supabase.co/functions/v1/watch-sync?type=workout`
 - Headers:
   - `apikey`: `<anon key from index.html>`
   - `Authorization`: `Bearer <same anon key>`
+  - `x-watch-sync-secret`: `<watch-sync-secret — see note above>`
   - `Content-Type`: `application/json`
 - Request body (JSON):
   ```json
-  { "calories": [Calories], "avg_heart_rate": [AvgHR] }
+  { "workout_date": "[EndDate]", "calories": [Calories], "avg_heart_rate": [AvgHR] }
   ```
 
 ### If NO (every other workout type — all of the following lives in this one "Otherwise" branch):
@@ -65,8 +68,8 @@ Add an **If** action: `WorkoutType` **contains** `Strength`
 2. Close all four nested Ifs (Shortcuts adds an **End If** marker for each automatically).
 3. **Exactly once**, *after* the outermost If chain closes (not inside any branch — check the indentation: it should sit at the same level as the very first "If" from step 1), add this **Get Contents of URL**:
    - Method: `POST`
-   - URL: `https://yznuzwbbyasgqeqllxic.supabase.co/rest/v1/activity_data?on_conflict=healthkit_uuid`
-   - Headers: same `apikey`/`Authorization`/`Content-Type` + `Prefer`: `resolution=merge-duplicates`
+   - URL: `https://yznuzwbbyasgqeqllxic.supabase.co/functions/v1/watch-sync?type=activity`
+   - Headers: same `apikey`/`Authorization`/`Content-Type` (see note above) + `x-watch-sync-secret`: `<watch-sync-secret>`
    - Body:
      ```json
      {
@@ -91,7 +94,7 @@ Tap **"Run"** on the automation manually, without doing a real workout — if yo
 
 ## 6. Troubleshooting
 
-- **No row appears:** check that the anon key was copied correctly (found in `index.html`'s `SB_KEY` constant), and that the migration file `supabase/migrations/20260708_apple_watch_sync.sql` has been run.
+- **No row appears, or the request comes back 401:** check that the `x-watch-sync-secret` header was copied correctly (see the note in section 4), that the URL points at the `watch-sync` function rather than directly at a `rest/v1` table, and that the migration file `supabase/migrations/20260708_apple_watch_sync.sql` and the UNE-94 per-user-data-model migrations have been run, and that the `watch-sync` function has been deployed.
 - **Specific workout types (e.g. indoor cycling, stair stepper, elliptical) never appear even though Run/Walk work fine:** two possible causes, check in this order:
   1. **Empty distance rejecting the whole row (most likely, found in production 2026-09-02):** tap "Run" on the automation and read any error response — if it contains `"code":"22P02"` and `invalid input syntax for type double precision`, it's the `DistanceFixed` fallback from section 3. Make sure all four Get Contents of URL actions (Run/Walk/Hockey/other) use `[DistanceFixed]` for `distance_km`, not `[Distance]` directly or the raw Replace Text output.
   2. **A missing or broken branch:** if no row appears and there's no error either, this is a sign the automation was built with the old four-separate-POST-copies structure and its "other" (or Hockey) branch never actually worked — check the `activity_data` table in the Supabase Table Editor for any `source: watch` row whose `activity_type` isn't Juoksu/Kävely/Jääkiekko. If there's none, rebuild the routing step (section 4) to match this guide's current single-POST structure instead of four separate copies.
@@ -123,12 +126,12 @@ Steps aren't tied to a workout, so this needs a second, separate personal automa
 
 **Get Contents of URL:**
 - Method: `POST`
-- URL: `https://yznuzwbbyasgqeqllxic.supabase.co/rest/v1/step_data?on_conflict=step_date`
+- URL: `https://yznuzwbbyasgqeqllxic.supabase.co/functions/v1/watch-sync?type=steps`
 - Headers:
   - `apikey`: `<anon key from index.html>`
   - `Authorization`: `Bearer <same anon key>`
+  - `x-watch-sync-secret`: `<watch-sync-secret — see the note in section 4>`
   - `Content-Type`: `application/json`
-  - `Prefer`: `resolution=merge-duplicates`
 - Request body (JSON):
   ```json
   { "step_date": "[Today]", "steps": [StepCount], "source": "watch" }
