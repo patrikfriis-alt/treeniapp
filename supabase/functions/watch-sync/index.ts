@@ -38,9 +38,12 @@ Deno.serve(async (req) => {
   const sb = createClient(SB_URL, SB_SERVICE_KEY);
 
   if (type === 'workout') {
-    const { workout_date, ...patch } = body as { workout_date?: string };
+    const { workout_date, user_id: _ignoredUserId, id: _ignoredId, ...patch } = body as { workout_date?: string };
     if (!workout_date) {
       return new Response('Bad Request: workout_date required', { status: 400, headers: CORS_HEADERS });
+    }
+    if (Object.keys(patch).length === 0) {
+      return new Response('Bad Request: empty patch', { status: 400, headers: CORS_HEADERS });
     }
     const { error } = await sb
       .from('workout_sessions')
@@ -55,9 +58,10 @@ Deno.serve(async (req) => {
   }
 
   if (type === 'activity') {
+    const { user_id: _ignoredUserId, id: _ignoredId, ...rest } = body;
     const { error } = await sb
       .from('activity_data')
-      .upsert({ ...body, user_id: WATCH_SYNC_USER_ID }, { onConflict: 'healthkit_uuid' });
+      .upsert({ ...rest, user_id: WATCH_SYNC_USER_ID }, { onConflict: 'healthkit_uuid' });
     if (error) {
       console.error('activity_data upsert failed:', error.message);
       return new Response('Insert failed', { status: 500, headers: CORS_HEADERS });
@@ -66,9 +70,10 @@ Deno.serve(async (req) => {
   }
 
   // type === 'steps'
+  const { user_id: _ignoredUserId, id: _ignoredId, ...rest } = body;
   const { error } = await sb
     .from('step_data')
-    .upsert({ ...body, user_id: WATCH_SYNC_USER_ID }, { onConflict: 'user_id,step_date' });
+    .upsert({ ...rest, user_id: WATCH_SYNC_USER_ID }, { onConflict: 'user_id,step_date' });
   if (error) {
     console.error('step_data upsert failed:', error.message);
     return new Response('Insert failed', { status: 500, headers: CORS_HEADERS });
