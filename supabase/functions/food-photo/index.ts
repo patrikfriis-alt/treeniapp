@@ -11,6 +11,18 @@ const CORS_HEADERS = {
   'Access-Control-Allow-Headers': 'authorization, apikey, content-type, x-coach-secret',
 };
 
+async function callerUserIdFromRequest(
+  sb: ReturnType<typeof createClient>,
+  req: Request,
+): Promise<string | null> {
+  const authHeader = req.headers.get('authorization') || '';
+  const jwt = authHeader.replace(/^Bearer\s+/i, '');
+  if (!jwt) return null;
+  const { data, error } = await sb.auth.getUser(jwt);
+  if (error || !data.user) return null;
+  return data.user.id;
+}
+
 const FOOD_PHOTO_SYSTEM_PROMPT = `Tehtäväsi on tunnistaa kuvasta ruokakomponentit ja arvioida niiden määrä grammoina. Vastaa PELKÄSTÄÄN JSON-taulukolla, ei muuta tekstiä: [{"name": "ruoan nimi suomeksi", "grams": arvioitu_määrä_grammoina}, ...]. Jos kuvassa on useampi erillinen ruoka (esim. lautasella kanaa, riisiä ja salaattia), listaa jokainen omana kohtanaan. Jos kuvassa ei ole tunnistettavaa ruokaa, palauta tyhjä taulukko []. Käytä lyhyitä, Fineli-tietokannan kaltaisia ruokien nimiä (esim. "kananrinta", "keitetty riisi", "vihreä salaatti").`;
 
 async function callClaudeVision(base64Image: string): Promise<string> {
@@ -80,11 +92,17 @@ Deno.serve(async (req) => {
 
   const sb = createClient(SB_URL, SB_SERVICE_KEY);
 
+  const callerUserId = await callerUserIdFromRequest(sb, req);
+  if (!callerUserId) {
+    return new Response('Unauthorized', { status: 401, headers: CORS_HEADERS });
+  }
+
   const todayStart = new Date();
   todayStart.setUTCHours(0, 0, 0, 0);
   const { count: todayCount, error: countError } = await sb
     .from('food_photo_calls')
     .select('id', { count: 'exact', head: true })
+    .eq('user_id', callerUserId)
     .gte('created_at', todayStart.toISOString());
   if (countError) {
     console.error('daily count query failed:', countError.message);
@@ -94,7 +112,7 @@ Deno.serve(async (req) => {
     return new Response('Daily photo limit reached', { status: 429, headers: CORS_HEADERS });
   }
 
-  const { error: trackError } = await sb.from('food_photo_calls').insert({});
+  const { error: trackError } = await sb.from('food_photo_calls').insert({ user_id: callerUserId });
   if (trackError) {
     console.error('failed to record photo call:', trackError.message);
     return new Response('Rate limit check failed', { status: 500, headers: CORS_HEADERS });

@@ -11,6 +11,18 @@ const CORS_HEADERS = {
   'Access-Control-Allow-Headers': 'authorization, apikey, content-type, x-coach-secret',
 };
 
+async function callerUserIdFromRequest(
+  sb: ReturnType<typeof createClient>,
+  req: Request,
+): Promise<string | null> {
+  const authHeader = req.headers.get('authorization') || '';
+  const jwt = authHeader.replace(/^Bearer\s+/i, '');
+  if (!jwt) return null;
+  const { data, error } = await sb.auth.getUser(jwt);
+  if (error || !data.user) return null;
+  return data.user.id;
+}
+
 const MACRO_ESTIMATE_SYSTEM_PROMPT = `Tehtäväsi on arvioida annettujen ruokien ravintosisältö per 100 grammaa kuvan ja nimien perusteella. Saat listan ruokia (nimi + arvioitu annoskoko grammoina, konteksiksi). Vastaa PELKÄSTÄÄN JSON-taulukolla, samassa järjestyksessä ja samanpituisena kuin annettu lista, ei muuta tekstiä: [{"kcalPer100g": number, "proteinPer100g": number, "carbsPer100g": number, "fatPer100g": number} | null, ...]. Käytä taulukon alkiona null sille kohdalle jota et pysty arvioimaan järkevästi kuvan ja nimen perusteella.`;
 
 async function callClaudeVision(base64Image: string, items: { name: string; grams?: number }[]): Promise<string> {
@@ -98,11 +110,17 @@ Deno.serve(async (req) => {
 
   const sb = createClient(SB_URL, SB_SERVICE_KEY);
 
+  const callerUserId = await callerUserIdFromRequest(sb, req);
+  if (!callerUserId) {
+    return new Response('Unauthorized', { status: 401, headers: CORS_HEADERS });
+  }
+
   const todayStart = new Date();
   todayStart.setUTCHours(0, 0, 0, 0);
   const { count: todayCount, error: countError } = await sb
     .from('food_macro_estimate_calls')
     .select('id', { count: 'exact', head: true })
+    .eq('user_id', callerUserId)
     .gte('created_at', todayStart.toISOString());
   if (countError) {
     console.error('daily count query failed:', countError.message);
@@ -112,7 +130,7 @@ Deno.serve(async (req) => {
     return new Response('Daily estimate limit reached', { status: 429, headers: CORS_HEADERS });
   }
 
-  const { error: trackError } = await sb.from('food_macro_estimate_calls').insert({});
+  const { error: trackError } = await sb.from('food_macro_estimate_calls').insert({ user_id: callerUserId });
   if (trackError) {
     console.error('failed to record estimate call:', trackError.message);
     return new Response('Rate limit check failed', { status: 500, headers: CORS_HEADERS });

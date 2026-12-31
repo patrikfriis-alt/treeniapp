@@ -33,6 +33,8 @@ Add **Set Variable** actions for each of the following workout fields (available
    - **Otherwise**: **Set Variable** `DistanceFixed` = the Replace Text result
 4. Use `[DistanceFixed]` everywhere downstream in request bodies — **never** `[Distance]` directly or the raw Replace Text output. Otherwise an empty distance goes out as an empty string (`""`), which Postgres rejects — along with the entire row — with `22P02: invalid input syntax for type double precision` (found in production 2026-09-02: every indoor cycling/stair stepper/elliptical workout was silently vanishing because of this, until fixed).
 
+**Before continuing — key and owner-id switch (UNE-94, 2026-12):** every request below used to authenticate with the app's anon key, back when every table's RLS policy was `using (true)` for both `anon` and `authenticated`. Those policies are now tightened to `auth.uid() = user_id`, scoped to `authenticated` only — so the anon key no longer has any access at all, and a Shortcuts automation has no way to hold a real, refreshing user session. The fix used here is the `service_role` key instead: it bypasses RLS entirely, which is why every request below must now also set `user_id` explicitly (there's no session for Postgres to read `auth.uid()` from). Get the `service_role` key from the Supabase dashboard → Project Settings → API (never the anon key for this) and your account's UUID from Authentication → Users; replace `<owner-uuid>` throughout this guide with that UUID. Treat the `service_role` key as a full admin credential to the database — it belongs only in these two personal, non-shared Shortcuts automations, never in `index.html` or anywhere code-reviewable/public.
+
 ## 4. Route by workout type (If/Otherwise)
 
 **Important about structure:** don't build four separate copies of the "Get Contents of URL" action nested inside four different If branches (one for Run, one for Walk, one for Hockey, one for the "other" branch). If even one of those branches never gets built, gets miscopied, or its Otherwise wiring comes loose during a later edit, that entire workout type silently vanishes — Shortcuts shows no error in "Run Immediately" mode. Instead build a single POST, preceded by a label-only step with no network calls, as below.
@@ -43,10 +45,10 @@ Add an **If** action: `WorkoutType` **contains** `Strength`
 
 **Get Contents of URL:**
 - Method: `PATCH`
-- URL: `https://yznuzwbbyasgqeqllxic.supabase.co/rest/v1/workout_sessions?workout_date=eq.[EndDate]`
+- URL: `https://yznuzwbbyasgqeqllxic.supabase.co/rest/v1/workout_sessions?workout_date=eq.[EndDate]&user_id=eq.<owner-uuid>`
 - Headers:
-  - `apikey`: `<anon key from index.html>`
-  - `Authorization`: `Bearer <same anon key>`
+  - `apikey`: `<service_role key — see note below, NOT the anon key>`
+  - `Authorization`: `Bearer <same service_role key>`
   - `Content-Type`: `application/json`
 - Request body (JSON):
   ```json
@@ -66,7 +68,7 @@ Add an **If** action: `WorkoutType` **contains** `Strength`
 3. **Exactly once**, *after* the outermost If chain closes (not inside any branch — check the indentation: it should sit at the same level as the very first "If" from step 1), add this **Get Contents of URL**:
    - Method: `POST`
    - URL: `https://yznuzwbbyasgqeqllxic.supabase.co/rest/v1/activity_data?on_conflict=healthkit_uuid`
-   - Headers: same `apikey`/`Authorization`/`Content-Type` + `Prefer`: `resolution=merge-duplicates`
+   - Headers: same `apikey`/`Authorization`/`Content-Type` (service_role key, see note below) + `Prefer`: `resolution=merge-duplicates`
    - Body:
      ```json
      {
@@ -77,7 +79,8 @@ Add an **If** action: `WorkoutType` **contains** `Strength`
        "avg_heart_rate": [AvgHR],
        "distance_km": [DistanceFixed],
        "source": "watch",
-       "healthkit_uuid": "[WorkoutUUID]"
+       "healthkit_uuid": "[WorkoutUUID]",
+       "user_id": "<owner-uuid>"
      }
      ```
 
@@ -91,7 +94,7 @@ Tap **"Run"** on the automation manually, without doing a real workout — if yo
 
 ## 6. Troubleshooting
 
-- **No row appears:** check that the anon key was copied correctly (found in `index.html`'s `SB_KEY` constant), and that the migration file `supabase/migrations/20260708_apple_watch_sync.sql` has been run.
+- **No row appears, or the request comes back 401/403/"new row violates row-level security policy":** check that the `service_role` key (not the anon key — see the note in section 4) was copied correctly and that `<owner-uuid>` was actually substituted with your real UUID everywhere, and that the migration files `supabase/migrations/20260708_apple_watch_sync.sql` and the UNE-94 per-user-data-model + RLS migrations have been run.
 - **Specific workout types (e.g. indoor cycling, stair stepper, elliptical) never appear even though Run/Walk work fine:** two possible causes, check in this order:
   1. **Empty distance rejecting the whole row (most likely, found in production 2026-09-02):** tap "Run" on the automation and read any error response — if it contains `"code":"22P02"` and `invalid input syntax for type double precision`, it's the `DistanceFixed` fallback from section 3. Make sure all four Get Contents of URL actions (Run/Walk/Hockey/other) use `[DistanceFixed]` for `distance_km`, not `[Distance]` directly or the raw Replace Text output.
   2. **A missing or broken branch:** if no row appears and there's no error either, this is a sign the automation was built with the old four-separate-POST-copies structure and its "other" (or Hockey) branch never actually worked — check the `activity_data` table in the Supabase Table Editor for any `source: watch` row whose `activity_type` isn't Juoksu/Kävely/Jääkiekko. If there's none, rebuild the routing step (section 4) to match this guide's current single-POST structure instead of four separate copies.
@@ -125,13 +128,13 @@ Steps aren't tied to a workout, so this needs a second, separate personal automa
 - Method: `POST`
 - URL: `https://yznuzwbbyasgqeqllxic.supabase.co/rest/v1/step_data?on_conflict=step_date`
 - Headers:
-  - `apikey`: `<anon key from index.html>`
-  - `Authorization`: `Bearer <same anon key>`
+  - `apikey`: `<service_role key — see the note in section 4, NOT the anon key>`
+  - `Authorization`: `Bearer <same service_role key>`
   - `Content-Type`: `application/json`
   - `Prefer`: `resolution=merge-duplicates`
 - Request body (JSON):
   ```json
-  { "step_date": "[Today]", "steps": [StepCount], "source": "watch" }
+  { "step_date": "[Today]", "steps": [StepCount], "source": "watch", "user_id": "<owner-uuid>" }
   ```
 
 ### Test it

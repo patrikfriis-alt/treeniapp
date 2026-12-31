@@ -68,7 +68,7 @@ function calcBmr(profile: any, weightRow: any): number | null {
   return Math.round(profile.sex === 'male' ? base + 5 : base - 161);
 }
 
-export async function buildDataContext(sb: SB): Promise<string> {
+export async function buildDataContext(sb: SB, callerUserId: string): Promise<string> {
   const todayIso = todayHelsinkiIso();
   const twelveWeeksAgoIso = isoDate(mondayOfWeeksAgo(11));
   const threeWeeksAgoIso = isoDaysAgo(21);
@@ -89,19 +89,19 @@ export async function buildDataContext(sb: SB): Promise<string> {
     { data: notesRow },
     { data: stepsAll },
   ] = await Promise.all([
-    sb.from('user_profile').select('*').eq('id', 1).maybeSingle(),
-    sb.from('body_metrics').select('weight_kg,fat_pct,muscle_pct,measured_at').gte('measured_at', twelveWeeksAgoIso).order('measured_at', { ascending: true }),
-    fetchAllRows(() => sb.from('workout_sets').select('workout_date,weight_kg,reps').gte('workout_date', twelveWeeksAgoIso).lte('workout_date', todayIso).order('workout_date').order('id')),
-    sb.from('activity_data').select('activity_type,activity_date,duration_min,distance_km,calories').gte('activity_date', twelveWeeksAgoIso).lte('activity_date', todayIso),
-    sb.from('sleep_data').select('sleep_date,sleep_score').gte('sleep_date', twelveWeeksAgoIso).lte('sleep_date', todayIso),
-    sb.from('food_log_entries').select('logged_at,kcal').gte('logged_at', twelveWeeksAgoIso).lte('logged_at', todayIso),
-    fetchAllRows(() => sb.from('workout_sets').select('workout_date,exercise_name,weight_kg,reps').gte('workout_date', threeWeeksAgoIso).lte('workout_date', todayIso).order('workout_date', { ascending: true }).order('id')),
-    sb.from('activity_data').select('activity_date').gte('activity_date', ninetyDaysAgoIso).lte('activity_date', todayIso),
-    fetchAllRows(() => sb.from('workout_sets').select('workout_date').gte('workout_date', ninetyDaysAgoIso).lte('workout_date', todayIso).order('workout_date').order('id')),
-    sb.from('workout_sessions').select('calories').eq('workout_date', todayIso),
-    sb.from('app_settings').select('calorie_correction').eq('id', 1).maybeSingle(),
-    sb.from('coach_notes').select('notes').eq('id', 1).maybeSingle(),
-    sb.from('step_data').select('step_date,steps').gte('step_date', twelveWeeksAgoIso).lte('step_date', todayIso),
+    sb.from('user_profile').select('*').eq('user_id', callerUserId).maybeSingle(),
+    sb.from('body_metrics').select('weight_kg,fat_pct,muscle_pct,measured_at').eq('user_id', callerUserId).gte('measured_at', twelveWeeksAgoIso).order('measured_at', { ascending: true }),
+    fetchAllRows(() => sb.from('workout_sets').select('workout_date,weight_kg,reps').eq('user_id', callerUserId).gte('workout_date', twelveWeeksAgoIso).lte('workout_date', todayIso).order('workout_date').order('id')),
+    sb.from('activity_data').select('activity_type,activity_date,duration_min,distance_km,calories').eq('user_id', callerUserId).gte('activity_date', twelveWeeksAgoIso).lte('activity_date', todayIso),
+    sb.from('sleep_data').select('sleep_date,sleep_score').eq('user_id', callerUserId).gte('sleep_date', twelveWeeksAgoIso).lte('sleep_date', todayIso),
+    sb.from('food_log_entries').select('logged_at,kcal').eq('user_id', callerUserId).gte('logged_at', twelveWeeksAgoIso).lte('logged_at', todayIso),
+    fetchAllRows(() => sb.from('workout_sets').select('workout_date,exercise_name,weight_kg,reps').eq('user_id', callerUserId).gte('workout_date', threeWeeksAgoIso).lte('workout_date', todayIso).order('workout_date', { ascending: true }).order('id')),
+    sb.from('activity_data').select('activity_date').eq('user_id', callerUserId).gte('activity_date', ninetyDaysAgoIso).lte('activity_date', todayIso),
+    fetchAllRows(() => sb.from('workout_sets').select('workout_date').eq('user_id', callerUserId).gte('workout_date', ninetyDaysAgoIso).lte('workout_date', todayIso).order('workout_date').order('id')),
+    sb.from('workout_sessions').select('calories').eq('user_id', callerUserId).eq('workout_date', todayIso),
+    sb.from('app_settings').select('calorie_correction').eq('user_id', callerUserId).maybeSingle(),
+    sb.from('coach_notes').select('notes').eq('user_id', callerUserId).maybeSingle(),
+    sb.from('step_data').select('step_date,steps').eq('user_id', callerUserId).gte('step_date', twelveWeeksAgoIso).lte('step_date', todayIso),
   ]);
 
   const lines: string[] = [];

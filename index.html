@@ -1906,6 +1906,7 @@ function renderIcons() {
 const SB_URL = 'https://yznuzwbbyasgqeqllxic.supabase.co';
 const SB_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Inl6bnV6d2JieWFzZ3FlcWxseGljIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODU5MTUyOTIsImV4cCI6MjEwMTQ5MTI5Mn0.udLk-y8c8jTy19yzF3DGMYxStN4D-EiNq9WEKc0IqPM';
 const sb = supabase.createClient(SB_URL, SB_KEY);
+let currentUserId = null;
 
 async function sendAuthCode() {
   const emailEl = document.getElementById('auth-gate-email');
@@ -1959,6 +1960,11 @@ function resetAuthGateToEmailStep() {
 
 async function signOutUser() {
   await sb.auth.signOut();
+}
+
+async function getAccessToken() {
+  const { data: { session } } = await sb.auth.getSession();
+  return session ? session.access_token : null;
 }
 
 /* ═══════════════════════════════════════════════════════════════
@@ -3759,7 +3765,7 @@ async function markThisWeekDeload() {
   const { error } = await sbWrite({
     table: 'app_settings',
     op: 'upsert',
-    payload: { id: 1, deload_week_monday: monday, updated_at: new Date().toISOString() },
+    payload: { user_id: currentUserId, deload_week_monday: monday, updated_at: new Date().toISOString() },
   });
   if (error) { console.error('markThisWeekDeload failed:', error.message); return; }
   appSettings = null;
@@ -4668,7 +4674,7 @@ function calcAge(birthDateIso) {
 }
 
 async function loadUserProfile() {
-  const { data, error } = await sb.from('user_profile').select('*').eq('id', 1).maybeSingle();
+  const { data, error } = await sb.from('user_profile').select('*').eq('user_id', currentUserId).maybeSingle();
   if (error) { console.error('loadUserProfile failed:', error.message); return null; }
   return data;
 }
@@ -5027,7 +5033,7 @@ async function ensureMesocycle() {
     patch.deload_week_monday = thisMonday;
   }
   if (!Object.keys(patch).length) return;
-  const { error } = await sbWrite({ table: 'app_settings', op: 'upsert', payload: { id: 1, ...patch, updated_at: new Date().toISOString() } });
+  const { error } = await sbWrite({ table: 'app_settings', op: 'upsert', payload: { user_id: currentUserId, ...patch, updated_at: new Date().toISOString() } });
   if (error) { console.error('ensureMesocycle failed:', error.message); return; }
   appSettings = { ...s, ...patch };
 }
@@ -5035,7 +5041,7 @@ async function ensureMesocycle() {
 async function startNewMesocycle() {
   closeSidebar();
   if (!confirm('Aloitetaanko uusi mesosykli tältä viikolta? Tämä viikko on silloin viikko 1/6.')) return;
-  const { error } = await sbWrite({ table: 'app_settings', op: 'upsert', payload: { id: 1, mesocycle_start_monday: wStart(0).iso, updated_at: new Date().toISOString() } });
+  const { error } = await sbWrite({ table: 'app_settings', op: 'upsert', payload: { user_id: currentUserId, mesocycle_start_monday: wStart(0).iso, updated_at: new Date().toISOString() } });
   if (error) { console.error('startNewMesocycle failed:', error.message); alert('Tallennus epäonnistui, yritä uudelleen.'); return; }
   appSettings = null;
   renderTreeni();
@@ -5045,7 +5051,7 @@ let appSettingsPromise = null;
 async function loadAppSettings() {
   if (appSettings) return appSettings;
   if (appSettingsPromise) return appSettingsPromise;
-  appSettingsPromise = sb.from('app_settings').select('*').eq('id', 1).maybeSingle()
+  appSettingsPromise = sb.from('app_settings').select('*').eq('user_id', currentUserId).maybeSingle()
     .then(({ data, error }) => {
       appSettingsPromise = null;
       if (error) { console.error('loadAppSettings failed:', error.message); return null; }
@@ -5059,7 +5065,7 @@ async function saveCalorieCorrection(multiplier) {
   const { error } = await sbWrite({
     table: 'app_settings',
     op: 'upsert',
-    payload: { id: 1, calorie_correction: multiplier, updated_at: new Date().toISOString() },
+    payload: { user_id: currentUserId, calorie_correction: multiplier, updated_at: new Date().toISOString() },
   });
   if (error) { console.error('saveCalorieCorrection failed:', error.message); throw error; }
 }
@@ -5068,7 +5074,7 @@ async function saveOnboardingCompleted() {
   const { error } = await sbWrite({
     table: 'app_settings',
     op: 'upsert',
-    payload: { id: 1, onboarding_completed: true, updated_at: new Date().toISOString() },
+    payload: { user_id: currentUserId, onboarding_completed: true, updated_at: new Date().toISOString() },
   });
   if (error) { console.error('saveOnboardingCompleted failed:', error.message); throw error; }
   appSettings = null;
@@ -5104,7 +5110,7 @@ async function toggleNotifications() {
     const { error } = await sbWrite({
       table: 'app_settings',
       op: 'upsert',
-      payload: { id: 1, push_enabled: false, updated_at: new Date().toISOString() },
+      payload: { user_id: currentUserId, push_enabled: false, updated_at: new Date().toISOString() },
     });
     if (!error) { appSettings = null; renderNotifToggleState(false); return; }
     alert('Tallennus epäonnistui, yritä uudelleen.');
@@ -5157,7 +5163,7 @@ async function toggleNotifications() {
   const { error: subError } = await sbWrite({
     table: 'push_subscriptions',
     op: 'upsert',
-    payload: { endpoint: subJson.endpoint, p256dh: subJson.keys.p256dh, auth: subJson.keys.auth },
+    payload: { endpoint: subJson.endpoint, p256dh: subJson.keys.p256dh, auth: subJson.keys.auth, user_id: currentUserId },
     opts: { onConflict: 'endpoint' },
   });
   if (subError) { console.error('push subscribe failed:', subError.message); setStatus('Pois'); alert('Tallennus epäonnistui: ' + subError.message); return; }
@@ -5166,7 +5172,7 @@ async function toggleNotifications() {
   const { error: settingsError } = await sbWrite({
     table: 'app_settings',
     op: 'upsert',
-    payload: { id: 1, push_enabled: true, updated_at: new Date().toISOString() },
+    payload: { user_id: currentUserId, push_enabled: true, updated_at: new Date().toISOString() },
   });
   if (settingsError) { console.error('push_enabled save failed:', settingsError.message); setStatus('Pois'); alert('Tallennus epäonnistui: ' + settingsError.message); return; }
   appSettings = null;
@@ -6304,7 +6310,7 @@ function renderTilastotTable() {
 }
 
 async function loadNutritionGoals() {
-  const { data, error } = await sb.from('nutrition_goals').select('*').eq('id', 1).maybeSingle();
+  const { data, error } = await sb.from('nutrition_goals').select('*').eq('user_id', currentUserId).maybeSingle();
   if (error) { console.error('loadNutritionGoals failed:', error.message); return null; }
   return data;
 }
@@ -7152,7 +7158,7 @@ async function analyzeFoodPhotoFile(file) {
       method: 'POST',
       headers: {
         'apikey': SB_KEY,
-        'authorization': `Bearer ${SB_KEY}`,
+        'authorization': `Bearer ${await getAccessToken()}`,
         'x-coach-secret': secret,
         'content-type': 'application/json',
       },
@@ -7369,7 +7375,7 @@ async function estimateMissingRowsWithAI() {
       method: 'POST',
       headers: {
         'apikey': SB_KEY,
-        'authorization': `Bearer ${SB_KEY}`,
+        'authorization': `Bearer ${await getAccessToken()}`,
         'x-coach-secret': secret,
         'content-type': 'application/json',
       },
@@ -7955,7 +7961,7 @@ let activityGoals = null;
 let activityGoalWeekRows = [];
 
 async function loadActivityGoals() {
-  const { data, error } = await sb.from('activity_goals').select('*').eq('id', 1).maybeSingle();
+  const { data, error } = await sb.from('activity_goals').select('*').eq('user_id', currentUserId).maybeSingle();
   if (error) { console.error('loadActivityGoals failed:', error.message); return null; }
   return data;
 }
@@ -7964,7 +7970,7 @@ async function saveActivityGoals(goals) {
   const { error } = await sbWrite({
     table: 'activity_goals',
     op: 'upsert',
-    payload: { id: 1, ...goals, updated_at: new Date().toISOString() },
+    payload: { user_id: currentUserId, ...goals, updated_at: new Date().toISOString() },
   });
   if (error) { console.error('saveActivityGoals failed:', error.message); throw error; }
 }
@@ -8013,7 +8019,7 @@ async function saveNutritionGoals(goals) {
   const { error } = await sbWrite({
     table: 'nutrition_goals',
     op: 'upsert',
-    payload: { id: 1, ...goals, updated_at: new Date().toISOString() },
+    payload: { user_id: currentUserId, ...goals, updated_at: new Date().toISOString() },
   });
   if (error) { console.error('saveNutritionGoals failed:', error.message); throw error; }
 }
@@ -8116,7 +8122,7 @@ async function openProfileModal() {
     const { error } = await sbWrite({
       table: 'user_profile',
       op: 'upsert',
-      payload: { id: 1, sex, height_cm: height, birth_date: birthDate, target_weight_kg: targetWeight, updated_at: new Date().toISOString() },
+      payload: { user_id: currentUserId, sex, height_cm: height, birth_date: birthDate, target_weight_kg: targetWeight, updated_at: new Date().toISOString() },
     });
     saveBtn.disabled = false;
     if (error) { showStatus('profile-settings-status', 'Virhe: ' + error.message, true); return; }
@@ -8485,7 +8491,7 @@ async function saveStepsGoal(goal) {
   const { error } = await sbWrite({
     table: 'app_settings',
     op: 'upsert',
-    payload: { id: 1, daily_steps_goal: goal, updated_at: new Date().toISOString() },
+    payload: { user_id: currentUserId, daily_steps_goal: goal, updated_at: new Date().toISOString() },
   });
   if (error) { console.error('saveStepsGoal failed:', error.message); throw error; }
 }
@@ -8533,7 +8539,7 @@ async function saveWaterGoal(goal) {
   const { error } = await sbWrite({
     table: 'app_settings',
     op: 'upsert',
-    payload: { id: 1, daily_water_goal_ml: goal, updated_at: new Date().toISOString() },
+    payload: { user_id: currentUserId, daily_water_goal_ml: goal, updated_at: new Date().toISOString() },
   });
   if (error) { console.error('saveWaterGoal failed:', error.message); throw error; }
 }
@@ -8580,7 +8586,7 @@ async function saveRestTimerDuration(seconds) {
   const { error } = await sbWrite({
     table: 'app_settings',
     op: 'upsert',
-    payload: { id: 1, rest_timer_seconds: seconds, updated_at: new Date().toISOString() },
+    payload: { user_id: currentUserId, rest_timer_seconds: seconds, updated_at: new Date().toISOString() },
   });
   if (error) { console.error('saveRestTimerDuration failed:', error.message); throw error; }
 }
@@ -8741,7 +8747,7 @@ async function renderCoachPage() {
 }
 
 async function openCoachNotesModal() {
-  const { data, error } = await sb.from('coach_notes').select('notes').eq('id', 1).maybeSingle();
+  const { data, error } = await sb.from('coach_notes').select('notes').eq('user_id', currentUserId).maybeSingle();
   if (error) {
     console.error('openCoachNotesModal failed:', error.message);
     openMetricModal('Mitä valmentaja tietää sinusta', '<div class="status err">Virhe ladattaessa muistiinpanoja</div>');
@@ -8757,7 +8763,7 @@ async function openCoachNotesModal() {
 
 async function clearCoachNotes() {
   if (!confirm('Tyhjennetäänkö valmentajan muistiinpanot?')) return;
-  const { error } = await sbWrite({ table: 'coach_notes', op: 'update', payload: { notes: '', updated_at: new Date().toISOString() }, eq: { column: 'id', value: 1 } });
+  const { error } = await sbWrite({ table: 'coach_notes', op: 'update', payload: { notes: '', updated_at: new Date().toISOString() }, eq: { column: 'user_id', value: currentUserId } });
   if (error) {
     console.error('clearCoachNotes failed:', error.message);
     return;
@@ -8870,7 +8876,7 @@ async function sendCoachMessage() {
       method: 'POST',
       headers: {
         'apikey': SB_KEY,
-        'Authorization': `Bearer ${SB_KEY}`,
+        'Authorization': `Bearer ${await getAccessToken()}`,
         'x-coach-secret': secret,
         'content-type': 'application/json',
       },
@@ -9686,12 +9692,14 @@ async function initApp() {
 
 sb.auth.onAuthStateChange((event, session) => {
   if (session) {
+    currentUserId = session.user.id;
     hideAuthGate();
     if (!appInitialized) {
       appInitialized = true;
       setTimeout(() => initApp(), 0);
     }
   } else {
+    currentUserId = null;
     showAuthGate();
   }
 });

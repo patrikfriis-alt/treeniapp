@@ -4,6 +4,10 @@ import webpush from 'npm:web-push@3';
 const SB_URL = Deno.env.get('SUPABASE_URL')!;
 const SB_SERVICE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
 const CRON_SECRET = Deno.env.get('CRON_SECRET')!;
+// This cron job has no caller JWT to derive a user from, and notifications are still a
+// single-owner feature (not fanned out per invited account) — scope every query to the
+// owner's auth.users id instead.
+const OWNER_USER_ID = Deno.env.get('OWNER_USER_ID')!;
 
 webpush.setVapidDetails(
   Deno.env.get('VAPID_SUBJECT')!,
@@ -24,8 +28,8 @@ function yesterdayHelsinkiIso(): string {
 // skip sending a notification instead of treating "we couldn't tell" as "definitely didn't happen".
 async function hasActivityOn(sb: ReturnType<typeof createClient>, dateIso: string): Promise<boolean | null> {
   const [{ count: c1, error: e1 }, { count: c2, error: e2 }] = await Promise.all([
-    sb.from('activity_data').select('id', { count: 'exact', head: true }).eq('activity_date', dateIso),
-    sb.from('workout_sets').select('id', { count: 'exact', head: true }).eq('workout_date', dateIso),
+    sb.from('activity_data').select('id', { count: 'exact', head: true }).eq('user_id', OWNER_USER_ID).eq('activity_date', dateIso),
+    sb.from('workout_sets').select('id', { count: 'exact', head: true }).eq('user_id', OWNER_USER_ID).eq('workout_date', dateIso),
   ]);
   if (e1) console.error('activity_data count query failed:', e1.message);
   if (e2) console.error('workout_sets count query failed:', e2.message);
@@ -37,6 +41,7 @@ async function hasSleepScoreOn(sb: ReturnType<typeof createClient>, dateIso: str
   const { count, error } = await sb
     .from('sleep_data')
     .select('id', { count: 'exact', head: true })
+    .eq('user_id', OWNER_USER_ID)
     .eq('sleep_date', dateIso)
     .not('sleep_score', 'is', null);
   if (error) { console.error('sleep_data count query failed:', error.message); return null; }
@@ -63,9 +68,9 @@ async function weeklyRecapStats(
     { data: setsRows, error: setsErr },
     { data: stepsRows, error: stepsErr },
   ] = await Promise.all([
-    sb.from('activity_data').select('activity_date').gte('activity_date', from).lte('activity_date', to),
-    sb.from('workout_sets').select('workout_date,weight_kg,reps').gte('workout_date', from).lte('workout_date', to),
-    sb.from('step_data').select('steps').gte('step_date', from).lte('step_date', to),
+    sb.from('activity_data').select('activity_date').eq('user_id', OWNER_USER_ID).gte('activity_date', from).lte('activity_date', to),
+    sb.from('workout_sets').select('workout_date,weight_kg,reps').eq('user_id', OWNER_USER_ID).gte('workout_date', from).lte('workout_date', to),
+    sb.from('step_data').select('steps').eq('user_id', OWNER_USER_ID).gte('step_date', from).lte('step_date', to),
   ]);
   if (actErr) console.error('activity_data query failed:', actErr.message);
   if (setsErr) console.error('workout_sets query failed:', setsErr.message);
@@ -99,7 +104,7 @@ Deno.serve(async (req) => {
 
     const sb = createClient(SB_URL, SB_SERVICE_KEY);
 
-    const { data: settings, error: settingsError } = await sb.from('app_settings').select('push_enabled').eq('id', 1).maybeSingle();
+    const { data: settings, error: settingsError } = await sb.from('app_settings').select('push_enabled').eq('user_id', OWNER_USER_ID).maybeSingle();
     if (settingsError) console.error('app_settings query failed:', settingsError.message);
     if (!settings || !settings.push_enabled) return new Response('push disabled', { status: 200 });
 
@@ -138,7 +143,7 @@ Deno.serve(async (req) => {
       }
     }
 
-    const { data: subs, error: subsError } = await sb.from('push_subscriptions').select('*');
+    const { data: subs, error: subsError } = await sb.from('push_subscriptions').select('*').eq('user_id', OWNER_USER_ID);
     if (subsError) console.error('push_subscriptions query failed:', subsError.message);
     for (const sub of subs || []) {
       try {
