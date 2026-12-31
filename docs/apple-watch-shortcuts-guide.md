@@ -33,7 +33,7 @@ Lisää **Aseta muuttuja**-toiminnot (Set Variable) jokaiselle seuraavalle treen
    - **Muuten**: **Aseta muuttuja** `DistanceFixed` = edellisen "Korvaa teksti"-toiminnon tulos
 4. Käytä jatkossa kaikissa pyynnön rungoissa `[DistanceFixed]`, **ei koskaan** suoraan `[Distance]` tai raakaa "Korvaa teksti"-tulosta — muuten tyhjä matka lähtee tyhjänä merkkijonona (`""`), jonka Postgres hylkää kokonaisen rivin mukana virheellä `22P02: invalid input syntax for type double precision` (havaittu tuotannossa 2026-09-02: kaikki sisäpyöräily-/stepper-/crosstrainer-treenit katosivat täysin äänettömästi tämän takia, kunnes korjattiin).
 
-**Ennen jatkoa — avain- ja omistaja-id-vaihdos (UNE-94, 2026-12):** kaikki alla olevat pyynnöt tunnistautuivat ennen anon-avaimella, silloin kun jokaisen taulun RLS-käytäntö oli `using (true)` sekä `anon`- että `authenticated`-roolille. Nämä käytännöt on nyt kiristetty muotoon `auth.uid() = user_id`, rajattuna pelkälle `authenticated`-roolille — joten anon-avaimella ei ole enää minkäänlaista pääsyä, eikä Shortcuts-automaatiolla ole keinoa ylläpitää oikeaa, uusiutuvaa käyttäjäistuntoa. Tässä käytetty ratkaisu on `service_role`-avain: se ohittaa RLS:n kokonaan, minkä vuoksi jokaisen alla olevan pyynnön täytyy nyt myös asettaa `user_id` eksplisiittisesti (Postgresilla ei ole istuntoa josta lukea `auth.uid()`). Hae `service_role`-avain Supabasen dashboardista → Project Settings → API (älä koskaan anon-avainta tähän) ja oman tilisi UUID Authentication → Users -näkymästä; korvaa `<owner-uuid>` tässä oppaassa kaikkialla sillä UUID:lla. Kohtele `service_role`-avainta täytenä pääkäyttäjän tunnuksena tietokantaan — se kuuluu vain näihin kahteen henkilökohtaiseen, jakamattomaan Shortcuts-automaatioon, ei koskaan `index.html`:ään tai mihinkään koodikatselmoitavaan/julkiseen paikkaan.
+**Ennen jatkoa — watch-sync-vaihdos (UNE-94, 2026-12):** kaikki alla olevat pyynnöt lähetettiin ennen suoraan PostgREST:lle anon-avaimella, silloin kun jokaisen taulun RLS-käytäntö oli `using (true)` anon-roolille. Nyt pyynnöt menevät sen sijaan `watch-sync`-Edge Functionille (`supabase/functions/watch-sync`), joka tunnistaa kutsujan omalla jaetulla salaisuudellaan (`x-watch-sync-secret`-header) ja kirjoittaa service-role-avaimella palvelimen puolella — service_role-avainta ei siis enää tarvitse koskaan kopioida Shortcuts-sovellukseen eikä mihinkään muuallekaan puhelimelle. Funktio asettaa `user_id`:n jokaiseen riviin itse (`WATCH_SYNC_USER_ID`-ympäristömuuttujastaan), joten pyynnön rungossa ei enää tarvitse eikä pidä olla `user_id`-kenttää. Hae watch-sync-salaisuus (`WATCH_SYNC_SECRET`) sieltä mistä se on asetettu palvelimelle; korvaa `<watch-sync-secret>` tässä oppaassa kaikkialla sillä arvolla.
 
 ## 4. Reititys treenityypin mukaan (If/Otherwise)
 
@@ -44,15 +44,16 @@ Lisää **Jos**-toiminto (If): `WorkoutType` **sisältää** `Strength`
 ### Jos KYLLÄ (sali):
 
 **Hae sisältö URL:sta** (Get Contents of URL):
-- Metodi: `PATCH`
-- URL: `https://yznuzwbbyasgqeqllxic.supabase.co/rest/v1/workout_sessions?workout_date=eq.[EndDate]&user_id=eq.<owner-uuid>`
+- Metodi: `POST`
+- URL: `https://yznuzwbbyasgqeqllxic.supabase.co/functions/v1/watch-sync?type=workout`
 - Headerit:
-  - `apikey`: `<service_role-avain — ks. huomautus yllä, EI anon-avain>`
-  - `Authorization`: `Bearer <sama service_role-avain>`
+  - `apikey`: `<anon-avain index.html:sta>`
+  - `Authorization`: `Bearer <sama anon-avain>`
+  - `x-watch-sync-secret`: `<watch-sync-secret — ks. huomautus yllä>`
   - `Content-Type`: `application/json`
 - Pyynnön runko (JSON):
   ```json
-  { "calories": [Calories], "avg_heart_rate": [AvgHR] }
+  { "workout_date": "[EndDate]", "calories": [Calories], "avg_heart_rate": [AvgHR] }
   ```
 
 ### Jos EI (kaikki muut treenityypit — tähän yhteen "Otherwise"-haaraan koko loppuosa):
@@ -67,8 +68,8 @@ Lisää **Jos**-toiminto (If): `WorkoutType` **sisältää** `Strength`
 2. Sulje kaikki neljä sisäkkäistä if:ä (Shortcuts lisää **Lopeta jos**/End If -rivin jokaiselle automaattisesti).
 3. **Yhden ainoan kerran**, kaikkein uloimman if-ketjun *jälkeen* — samalla sisennystasolla kuin koko askel 1:n ensimmäinen "Jos", ei minkään haaran sisällä — lisää tämä **Hae sisältö URL:sta**:
    - Metodi: `POST`
-   - URL: `https://yznuzwbbyasgqeqllxic.supabase.co/rest/v1/activity_data?on_conflict=healthkit_uuid`
-   - Headerit: sama `apikey`/`Authorization`/`Content-Type` (service_role-avain, ks. huomautus yllä) + `Prefer`: `resolution=merge-duplicates`
+   - URL: `https://yznuzwbbyasgqeqllxic.supabase.co/functions/v1/watch-sync?type=activity`
+   - Headerit: sama `apikey`/`Authorization`/`Content-Type` (ks. huomautus yllä) + `x-watch-sync-secret`: `<watch-sync-secret>`
    - Runko:
      ```json
      {
@@ -79,8 +80,7 @@ Lisää **Jos**-toiminto (If): `WorkoutType` **sisältää** `Strength`
        "avg_heart_rate": [AvgHR],
        "distance_km": [DistanceFixed],
        "source": "watch",
-       "healthkit_uuid": "[WorkoutUUID]",
-       "user_id": "<owner-uuid>"
+       "healthkit_uuid": "[WorkoutUUID]"
      }
      ```
 
@@ -92,7 +92,7 @@ Paina Shortcutsin automaation kohdalla **"Kokeile"** (Run) manuaalisesti ilman e
 
 ## 6. Vianetsintä
 
-- Jos rivi ei ilmesty, tai pyyntö palauttaa 401/403/"new row violates row-level security policy": tarkista että käytössä on `service_role`-avain (ei anon-avain — ks. huomautus kohdassa 4) oikein kopioituna, että `<owner-uuid>` on todella korvattu oikealla UUID:lla joka paikassa, ja että migraatiotiedosto `supabase/migrations/20260708_apple_watch_sync.sql` sekä UNE-94:n per-user-data-model- ja RLS-migraatiot on ajettu.
+- Jos rivi ei ilmesty, tai pyyntö palauttaa 401: tarkista että `x-watch-sync-secret`-header on oikein kopioitu (ks. huomautus kohdassa 4), että URL osoittaa `watch-sync`-funktioon eikä suoraan `rest/v1`-tauluun, ja että migraatiotiedosto `supabase/migrations/20260708_apple_watch_sync.sql` sekä UNE-94:n per-user-data-model-migraatiot on ajettu ja `watch-sync`-funktio on deployattu.
 - Jos yksittäiset treenityypit (esim. sisäpyöräily, stepper, crosstrainer) eivät koskaan ilmesty vaikka Juoksu/Kävely toimivat: kaksi mahdollista syytä, tarkista tässä järjestyksessä:
   1. **Tyhjä matka hylkää koko rivin (todennäköisin syy, havaittu tuotannossa 2026-09-02):** paina Shortcutsin automaation "Kokeile" ja lue mahdollinen virhevastaus — jos se sisältää `"code":"22P02"` ja `invalid input syntax for type double precision`, kyse on kohdan 3 `DistanceFixed`-varakäsittelystä (tyhjä matka lähtee tyhjänä merkkijonona). Varmista että kaikki neljä "Hae sisältö URL:sta" -toimintoa (Run/Walk/Hockey/muu) käyttävät `distance_km`-kentässä `[DistanceFixed]`-muuttujaa, eivät suoraan `[Distance]`:tä tai "Korvaa teksti" -toiminnon raakaa tulosta.
   2. **Puuttuva tai rikkoutunut haara:** jos rivi ei ilmesty eikä mitään virhettäkään näy, tarkista Supabasen Table Editorista `activity_data`-taulusta onko sinne koskaan tullut `source: watch` -rivi jonka `activity_type` on jokin muu kuin Juoksu/Kävely/Jääkiekko. Jos ei ole, rakenna reititys-vaihe (kohta 4) uudelleen tämän oppaan nykyisen, yhden POST-toiminnon rakenteen mukaan äläkä neljän erillisen kopion mukaan.
@@ -124,15 +124,15 @@ Askeleet eivät liity yksittäiseen treeniin, joten tämä tarvitsee toisen, eri
 
 **Hae sisältö URL:sta** (Get Contents of URL):
 - Metodi: `POST`
-- URL: `https://yznuzwbbyasgqeqllxic.supabase.co/rest/v1/step_data?on_conflict=step_date`
+- URL: `https://yznuzwbbyasgqeqllxic.supabase.co/functions/v1/watch-sync?type=steps`
 - Headerit:
-  - `apikey`: `<service_role-avain — ks. huomautus kohdassa 4, EI anon-avain>`
-  - `Authorization`: `Bearer <sama service_role-avain>`
+  - `apikey`: `<anon-avain index.html:sta>`
+  - `Authorization`: `Bearer <sama anon-avain>`
+  - `x-watch-sync-secret`: `<watch-sync-secret — ks. huomautus kohdassa 4>`
   - `Content-Type`: `application/json`
-  - `Prefer`: `resolution=merge-duplicates`
 - Runko (JSON):
   ```json
-  { "step_date": "[Today]", "steps": [StepCount], "source": "watch", "user_id": "<owner-uuid>" }
+  { "step_date": "[Today]", "steps": [StepCount], "source": "watch" }
   ```
 
 ### Testaa

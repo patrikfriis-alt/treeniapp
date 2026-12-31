@@ -1,9 +1,9 @@
 -- UNE-94 sub-project 2+5 (per-user data model, part A): add user_id to every
 -- straightforward (non-singleton) personal table and backfill existing rows to the
 -- owner account (patrik.friis@gmail.com). RLS stays `using (true)` for anon/authenticated
--- in this migration on purpose — tightening to auth.uid() = user_id is a separate
--- migration (20261231_rls_per_user.sql) so this one can be applied and verified in
--- isolation first (no access-control behavior change here, pure schema + backfill).
+-- in this migration on purpose — tightening to auth.uid() = user_id is sub-project 3, a
+-- separate migration in a later PR, so this one can be applied and verified in isolation
+-- first (no access-control behavior change here, pure schema + backfill).
 --
 -- `default auth.uid()` is permanent, not just a backfill convenience — it is Supabase's
 -- built-in function that reads the signed-in caller's id straight from the JWT supabase-js
@@ -46,6 +46,11 @@ alter table step_data add column user_id uuid references auth.users(id) on delet
 update step_data set user_id = (select id from auth.users where email = 'patrik.friis@gmail.com') where user_id is null;
 alter table step_data alter column user_id set not null;
 create index step_data_user_id_idx on step_data (user_id);
+
+-- step_date was globally unique (single-user assumption) — a second account could never log
+-- steps for a date the owner already has. Per-user data needs per-user uniqueness instead.
+alter table step_data drop constraint step_data_step_date_key;
+alter table step_data add constraint step_data_user_id_step_date_key unique (user_id, step_date);
 
 alter table water_log add column user_id uuid references auth.users(id) on delete cascade default auth.uid();
 update water_log set user_id = (select id from auth.users where email = 'patrik.friis@gmail.com') where user_id is null;
@@ -118,6 +123,11 @@ alter table exercises add column user_id uuid references auth.users(id) on delet
 update exercises set user_id = (select id from auth.users where email = 'patrik.friis@gmail.com') where user_id is null;
 alter table exercises alter column user_id set not null;
 create index exercises_user_id_idx on exercises (user_id);
+
+-- name was globally unique — two accounts must each be able to have their own "Penkkipunnerrus"
+-- without colliding.
+alter table exercises drop constraint exercises_name_key;
+alter table exercises add constraint exercises_user_id_name_key unique (user_id, name);
 
 -- fasting_sessions and deload_weeks didn't exist yet when the 2026-08-26 per-user-data-model
 -- spec enumerated 28 tables (added later, 2026-09-10 and 2026-11-30) — included here because

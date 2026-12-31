@@ -10,8 +10,8 @@
 -- the app code, not here) — splitting the schema change from the call-site update would
 -- leave the app unable to find any row for these tables in between.
 --
--- RLS stays `using (true)` here, same as the companion migration — tightened separately
--- in 20261231_rls_per_user.sql.
+-- RLS stays `using (true)` here, same as the companion migration — tightening it to
+-- `auth.uid() = user_id` is sub-project 3, a separate migration in a later PR.
 
 alter table app_settings add column user_id uuid references auth.users(id) on delete cascade;
 update app_settings set user_id = (select id from auth.users where email = 'patrik.friis@gmail.com') where user_id is null;
