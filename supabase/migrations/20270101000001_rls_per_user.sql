@@ -14,15 +14,18 @@
 -- Policy names are dropped dynamically (not by hardcoded `drop policy if exists <name>`) because
 -- this repo's migration history has already drifted from the live database at least twice
 -- (20260811_push_subscriptions_scope_down.sql / 20260911_push_subscriptions_restore_policies.sql,
--- and 20260805_fix_food_diary_insert_policies.sql) — and 4 of these tables (activity_data,
+-- and 20260805_fix_food_diary_insert_policies.sql) — and 5 of these tables (activity_data,
 -- body_metrics, sleep_data, workout_sessions, workout_sets) predate this repo's migrations
 -- directory entirely, so their exact live policy names were never recorded here at all. Enumerating
 -- pg_policies and dropping whatever is actually there sidesteps both problems.
 --
--- Hand-off order matters: this SQL drops anon's `using (true)` access the moment it runs, so it
--- must go last, after every client/Edge Function change in this PR is already deployed (nothing in
--- this PR needs anon access, so there is no real ordering risk here — called out anyway per the
--- project's established hand-off convention).
+-- This SQL drops anon's `using (true)` access the moment it runs; no client or Edge Function
+-- change is needed first (see PR description), so there is no hand-off ordering constraint here.
+--
+-- RLS is enabled (idempotent) on every table in the same loop below, not just assumed on: the
+-- 5 pre-migrations-directory tables above never had an `enable row level security` statement
+-- recorded anywhere in this repo, so whether it was ever turned on for them could not be verified
+-- by reading the migration history alone.
 
 do $$
 declare
@@ -37,6 +40,8 @@ begin
     'app_settings', 'activity_goals', 'coach_notes', 'nutrition_goals', 'user_profile'
   ]
   loop
+    execute format('alter table %I enable row level security', personal_table);
+
     for existing_policy in
       select policyname from pg_policies
       where schemaname = 'public' and tablename = personal_table
@@ -148,3 +153,28 @@ create policy user_profile_update on user_profile for update to authenticated us
 -- brand-new account on its first message; the client never inserts one itself)
 create policy coach_notes_select on coach_notes for select to authenticated using (user_id = auth.uid());
 create policy coach_notes_update on coach_notes for update to authenticated using (user_id = auth.uid()) with check (user_id = auth.uid());
+
+-- Fail loudly instead of leaving a silently-open table if `enable row level security` above
+-- didn't stick for some reason (e.g. insufficient privilege on one of the 5 pre-existing tables).
+do $$
+declare
+  personal_table text;
+  rls_on boolean;
+begin
+  foreach personal_table in array array[
+    'custom_foods', 'food_log_entries', 'program_sessions', 'program_session_exercises',
+    'day_session_overrides', 'step_data', 'water_log', 'meal_templates', 'meal_template_items',
+    'activity_data', 'body_metrics', 'sleep_data', 'workout_sessions', 'workout_sets',
+    'coach_messages', 'push_subscriptions', 'exercises', 'fasting_sessions', 'deload_weeks',
+    'app_settings', 'activity_goals', 'coach_notes', 'nutrition_goals', 'user_profile'
+  ]
+  loop
+    select relrowsecurity into rls_on
+    from pg_class
+    where relnamespace = 'public'::regnamespace and relname = personal_table;
+
+    if not rls_on then
+      raise exception 'RLS is not enabled on %, aborting migration', personal_table;
+    end if;
+  end loop;
+end $$;
